@@ -1,0 +1,119 @@
+# Plan: braid.services/actor
+
+The `actor` package of floatdrop/grpcproc v0.17.0 (de3fcf2), moved to its
+own repository onto braid.services/proc: a handler loop in the style of
+`gen_server`, supervisors that start children and restart what fails, and
+workers that answer calls while the actor goes on. Minimal, documented, and
+checked against a written list of what it promises, as proc is. The source
+is frozen: no fixes land there.
+
+This file lives at the repository's root until v0.1.0 is tagged, then is
+deleted; git keeps it.
+
+## Decisions
+
+| # | Decision | Consequence |
+|---|---|---|
+| D1 | Module `braid.services/actor`, package `actor`; the repository is github.com/braid-services/actor, and braid.services serves the import path | The site's `src/modules.ts` lists the module, as a prerelease until v0.1.0 |
+| D2 | The repository holds the package, its proto and their tests, nothing else | The examples, the Inspector's view of a supervisor and the protoc plugin are not imported |
+| D3 | Fresh history: one import commit naming floatdrop/grpcproc@v0.17.0 | The rationale that lived in old commit messages and the old `docs/DESIGN.md` moves into this repository's `docs/DESIGN.md` as it is needed |
+| D4 | Dependencies: the standard library, braid.services/proc and protobuf | Until proc's v0.1.0, `go.mod` requires a commit of proc's `main`. What actor needs of proc is changed in proc, before its tag, not worked around here |
+| D5 | Names on the wire say `braid`, names seen from Go say `actor`, as in proc | Proto package `braid.actor.v1` at `proto/braid/actor/v1/actor.proto`, Go package `braid.services/actor/proto/braid/actor/v1` (`actorv1`); the tests' messages `braid.actor.test.v1`; error prefixes `actor: ` |
+| D6 | `braid/proc/v1/proc.proto`, which `actor.proto` imports for `PID`, is a copy under `third_party/` of the one in the proc that `go.mod` requires | buf's workspace holds `proto` and `third_party`, and generates only `proto`. CI fails when the copy and the required proc's differ |
+| D7 | A remote start and watch follows proc's D19: `StartChildFrom` with `WithMonitor` or `WithLink` calls the supervisor, then monitors or links to the PID it answers | A child that exits between its start and the watch is `Down{noproc}`, or an exit signal with `noproc`; the supervisor no longer places a caller's watch on the child it answers with. A supervisor still watches its own children from before they run (`SpawnMonitor`), on their node |
+| D8 | Verification as in proc: an invariant map, mutation testing in proc's two passes, 100% coverage, the nightly stress run | No formal model unless the audit finds a protocol worth one |
+| D9 | The first tag is v0.1.0, after proc's v0.1.0, and requires it | Never tag a version not meant to exist, as the proxy keeps it |
+
+## Open questions
+
+A question goes here with its default until decided and the phase that
+settles it, and moves to the decisions once settled. None is open.
+
+## Phase 0: bootstrap
+
+1. `git init` here, and the public GitHub repository
+   `braid-services/actor`.
+2. `go.mod`: `module braid.services/actor`, `go 1.27.1`, no requirements
+   until Phase 1 brings code that has them.
+3. `LICENSE` (MIT), proc's `.golangci.yml`, a `doc.go` with the package
+   clause, a README that points here.
+4. `CLAUDE.md`: proc's working rules, and D4's: what actor needs of proc
+   goes to proc.
+5. CI: gofmt, vet, lint and tests.
+6. braid.services serves `braid.services/actor` (D1).
+
+Done when: CI runs on the empty package, and
+`GOPROXY=direct go list -m braid.services/actor@main` resolves from a module
+outside the repository.
+
+## Phase 1: import
+
+One commit, `Import actor from floatdrop/grpcproc v0.17.0`. Every Go file is
+v0.17.0's with package clauses, import paths and qualified names renamed
+(`grpcproc` to `proc`, `grpcproctest` to `proctest`, `grpcprocv1` to
+`procv1`), except where proc removed what actor used, each named in the
+commit message:
+
+- `Addr.CallMonitor`, `Addr.CallLink`, `Msg.Watch` and `WatchedBy` (proc's
+  D19): D7;
+- `Node.Name` (proc's D16): `ID().Name`.
+
+What comes over:
+
+| From floatdrop/grpcproc | To |
+|---|---|
+| `actor/*.go`, tests included | root, `package actor` and `package actor_test` |
+| `proto/grpcproc/actor/v1/actor.proto` | `proto/braid/actor/v1/actor.proto` (D5) |
+| `Ping`, `Pong` and `Reserve` of `internal/testpb`, the messages the tests use | `internal/testpb/test.proto`, `braid.actor.test.v1` |
+
+With the code come `buf.yaml` and `buf.gen.yaml` (`protoc-gen-go` only),
+`third_party/` (D6), and in CI the coverage step and the generated-code job
+(`buf lint`, `buf generate`, no diff, the copy of `proc.proto` checked).
+`CLAUDE.md` gains the architecture and testing strategy, from the old
+`docs/DESIGN.md`'s actor sections, kept to what this repository holds.
+
+Done when:
+- the gate passes: `test -z "$(gofmt -l .)" && go vet ./... && golangci-lint run ./... && go test -race -count=1 ./...`;
+- `go test -list '.*' .` lists v0.17.0's tests, but for those D7 changes,
+  each named in the commit message;
+- coverage of `.` is measured, and held at 100% from Phase 2.
+
+## Phase 2: the safety net
+
+- `docs/INVARIANTS.md`: what actor promises, a section each, with the code
+  that keeps it and the tests that fail when it is broken on purpose, and
+  proc's `scripts/invariants.sh` checking every section has a guard.
+  Candidates: restart strategies and their order, restart intensity and
+  escalation, a restart that waits for a name to be free, shutdown order
+  and its bounds, significant children and auto-shutdown, held starts,
+  `ErrBusy` while a stop waits, a worker's place free before its answer.
+- Mutation testing, proc's two passes (gremlins v0.7.0 and
+  `scripts/mutate.sh`), with `testdata/mutation/equivalent.txt`, and the
+  weekly job.
+- Coverage at 100%, and CI fails below it.
+- The nightly stress run: `go test -race -count=25 -cpu=1,2,4,8 ./...`.
+
+Done when: every invariant has a guard, both passes leave no unexplained
+survivor, and coverage is 100%.
+
+## Phase 3: audit and shrink
+
+Each exported identifier earns its place: something an application cannot
+write in a few lines over proc, or that it would get wrong. Each kept one has
+its reason in `docs/DESIGN.md`, and each removed one a line in `CHANGES.md`
+saying how to move. What actor needs and proc lacks is fixed in proc before
+proc's v0.1.0 (D4).
+
+## Phase 4: documentation
+
+The README with an example, godoc examples that run, `docs/DESIGN.md`, and
+`CHANGES.md`.
+
+## Phase 5: release
+
+After proc's v0.1.0: `go.mod` requires it, the stress run passes, and
+v0.1.0 is tagged when:
+- no question is left open;
+- every invariant has a guard and both mutation passes are clean;
+- what cites this file stands without it, since it is deleted at the tag;
+- the site's prerelease note for actor goes.
