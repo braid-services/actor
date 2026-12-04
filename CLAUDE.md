@@ -22,7 +22,10 @@ waits), `workers.go` (`Workers`, `ReplyLater`). `proto/braid/actor/v1` is
 what supervisors are called with; `internal/testpb` holds the tests'
 messages; `third_party/braid/proc/v1/proc.proto` is proc's, for buf to
 resolve `actor.proto`'s import (D6). Tests are grouped by behaviour, in files
-named for it, with shared helpers in `helpers_test.go`.
+named for it, with shared helpers in `helpers_test.go`. `docs/INVARIANTS.md`
+is what the package promises and the tests that guard each promise;
+`scripts/` checks that map and runs mutation testing, whose equivalent
+mutants are listed in `testdata/mutation/equivalent.txt`.
 
 ## Working rules
 
@@ -64,6 +67,10 @@ go test -race -count=1 -run '^TestStartChildFromWithLink$' . # one test
 go vet ./... && golangci-lint run ./...              # lint (config in .golangci.yml)
 test -z "$(gofmt -l .)"                              # formatting gate
 buf lint && buf generate                             # after editing a .proto
+go test -race -count=25 -cpu=1,2,4,8 ./...           # the nightly stress, for a change to how the supervisor waits
+(c=$(mktemp -d) && trap 'rm -rf "$c"' EXIT && GOCACHE=$c go run github.com/go-gremlins/gremlins/cmd/gremlins@v0.7.0 unleash --exclude-files '/' --timeout-min 60s --threshold-efficacy 100 .)  # mutation: operators flipped, in a throwaway GOCACHE
+ALLOW=testdata/mutation/equivalent.txt scripts/mutate.sh . /tmp/mutation  # mutation: statements and branches removed (go-mutesting, see the script)
+scripts/invariants.sh                                # every invariant of docs/INVARIANTS.md has a guard
 ```
 
 `buf generate` needs `protoc-gen-go` v1.36.12, the version CI regenerates
@@ -76,15 +83,17 @@ The gate, as CI runs it. Run it before committing:
 
 ```sh
 test -z "$(gofmt -l .)" && go vet ./... && golangci-lint run ./... \
-  && go test -race -count=1 ./...
+  && scripts/invariants.sh && go test -race -count=1 ./...
 ```
 
-Coverage, which CI measures and Phase 2 holds at 100%, lists the statements
-no test runs, and prints nothing when there are none:
+Then coverage, which must stay at 100%: the check lists the statements no
+test runs, and prints nothing when there are none (`go tool cover`'s total
+is rounded, and prints 100.0% with one statement in two thousand missed). A
+block of no statement, such as `CallsOnly.callsOnly`'s empty body, is none.
 
 ```sh
 go test -count=1 -coverprofile=coverage.out -coverpkg=. . >/dev/null \
-  && awk 'NR > 1 { runs[$1] += $NF } END { for (b in runs) if (runs[b] == 0) print b }' coverage.out
+  && awk 'NR > 1 && $2 > 0 { runs[$1] += $NF } END { for (b in runs) if (runs[b] == 0) print b }' coverage.out
 ```
 
 To work on actor and proc together, a `go.work` (ignored by git) in this
@@ -142,6 +151,27 @@ answer, with `ErrAlreadyStarted`. `WithMonitor` and `WithLink` watch the
 child once the call has answered (D7): a child that has exited by the time
 the watch reaches it is `noproc`.
 
+## Invariants that are easy to break
+
+[`docs/INVARIANTS.md`](docs/INVARIANTS.md) lists what the package promises,
+a section each (`I01`, `I02`, ...): the code that keeps it, and the tests
+that failed when it was broken on purpose. Each such test says so above its
+func, `// Guards I07.`, and `scripts/invariants.sh` fails CI when an
+invariant has none, or its section's **Guards** item and the marked tests
+differ: a new promise comes with its section and a test that fails without
+it. The rules most easily broken:
+
+- Nothing starts under a name an old process holds (I08): a child that
+  outlives its `Shutdown` is kept in `kid.left` until its `Down`, and both
+  a restart and the supervisor's end wait for it.
+- Children start in order and stop in reverse order (I02), and a group
+  restart brings back only what was running (I05): `pending` is what a
+  restart owes, and stays set until the start succeeds.
+- A held start is answered after every `Down` and every `StopChild` that
+  forgets a child (I10): `answerHeld` runs in both places.
+- A worker's place is free before its answer (`answer` in `workers.go`),
+  which no test can check: see the map's open items.
+
 ## Testing strategy
 
 - **Deterministic time is `testing/synctest`.** Nodes and `proctest`
@@ -153,6 +183,24 @@ the watch reaches it is `noproc`.
   are a plain `go test`.
 - **Black-box first.** Most tests are `package actor_test` against the
   public API; `internal_test.go` reaches the supervisor's internals.
+- **Flakes are measured, not guessed.** The nightly job runs the suite 25
+  times on 1, 2, 4 and 8 CPUs under `-race`. Run that locally for a change
+  to how the supervisor waits, stops or drains.
+- **Coverage is at 100% and CI fails below it.** A new branch with no test
+  is a branch nobody has read.
+- **Mutation testing checks that a test fails when the code changes**, which
+  coverage cannot. Weekly (`mutation.yml`), over the package, in proc's two
+  passes: gremlins flips arithmetic, comparisons and `++`/`--`;
+  `scripts/mutate.sh` runs go-mutesting's mutants that turn a statement into
+  a no-op, empty a branch, or weaken a condition (the script's header lists
+  them). Neither removes a `defer` or `go` statement, a `:=`, a send or a
+  `return`: what those do needs a test written on purpose. Each job fails on
+  a mutant that lives unmarked. A survivor gets a test that kills it, or its
+  code is deleted, or, when nothing observable changes, it is marked
+  equivalent: for gremlins `//nomutant:<type> <reason>` on its line, for the
+  script its key and why in `testdata/mutation/equivalent.txt`. The tests
+  run without `-race`, so a mutant whose only effect is a data race lives
+  and is judged by hand.
 
 ## Conventions
 

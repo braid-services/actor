@@ -2,6 +2,7 @@ package actor_test
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,6 +22,7 @@ import (
 // that is exact, and takes no time: every test here runs in one.
 func settle() { time.Sleep(50 * time.Millisecond) }
 
+// Guards I01.
 func TestStrategies(t *testing.T) {
 	names := []string{"w1", "w2", "w3"}
 	children := func() []actor.ChildSpec {
@@ -65,7 +67,8 @@ func TestStrategies(t *testing.T) {
 					t.Fatalf("parent %v, want %v", info.Parent, sup)
 				}
 				insp, err := n.Inspect(t.Context(), sup)
-				if err != nil || insp["strategy"] != tc.strategy.String() || !strings.Contains(insp["child.w2"], "restarts=1") || !strings.HasPrefix(insp["restarts"], "1/3") {
+				_, factories := insp["factories"]
+				if err != nil || insp["strategy"] != tc.strategy.String() || !strings.Contains(insp["child.w2"], "restarts=1") || !strings.HasPrefix(insp["restarts"], "1/3") || factories {
 					t.Fatalf("inspect %v %v", insp, err)
 				}
 			})
@@ -73,6 +76,102 @@ func TestStrategies(t *testing.T) {
 	}
 }
 
+// spawnLog is Hooks that record the names of the processes spawned, in
+// order: OnSpawn runs on the spawning goroutine.
+type spawnLog struct {
+	proc.NopHooks
+	names chan string
+}
+
+func (l spawnLog) OnSpawn(info proc.Info) {
+	if info.Name != "" {
+		l.names <- info.Name
+	}
+}
+
+// Children start in order and stop in the reverse order: all of them when
+// the supervisor ends, and those a group restart stops, the child that
+// crashed aside, which it then starts again in order.
+// Guards I02.
+func TestChildrenStartInOrderAndStopInReverse(t *testing.T) {
+	// start supervises w1, w2 and w3, which say on stopped when they are
+	// told to exit; spawned has what the node spawned.
+	start := func(t *testing.T, strategy actor.Strategy) (n *proc.Node, sup proc.PID, spawned, stopped <-chan string) {
+		log := spawnLog{names: make(chan string, 16)}
+		n = proctest.NewWith(t, []proctest.Option{proctest.WithHooks(log)}, "a").Node("a")
+		stops := make(chan string, 16)
+		var kids []actor.ChildSpec
+		for _, name := range []string{"w1", "w2", "w3"} {
+			kids = append(kids, actor.ChildFunc(name, func(p *P) error {
+				err := worker(p)
+				if p.Context().Err() != nil {
+					stops <- name
+				}
+				return err
+			}))
+		}
+		sup, err := actor.Supervise(n, actor.Spec{Strategy: strategy, Children: kids})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n, sup, log.names, stops
+	}
+	order := func(t *testing.T, what string, ch <-chan string, want ...string) {
+		t.Helper()
+		var got []string
+		for range want {
+			got = append(got, within(t, ch))
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s %v, want %v", what, got, want)
+		}
+	}
+	t.Run("end", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			n, sup, spawned, stopped := start(t, actor.OneForOne)
+			order(t, "started", spawned, "w1", "w2", "w3")
+			_ = n.Exit(t.Context(), sup, "killed")
+			order(t, "stopped", stopped, "w3", "w2", "w1")
+		})
+	})
+	t.Run("one_for_all", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			n, _, spawned, stopped := start(t, actor.OneForAll)
+			order(t, "started", spawned, "w1", "w2", "w3")
+			send(t, n, "w1", -1)
+			order(t, "stopped", stopped, "w3", "w2")
+			order(t, "restarted", spawned, "w1", "w2", "w3")
+		})
+	})
+}
+
+// A child is monitored from before it runs, so one that ends at once is
+// seen ending with its own reason, never noproc: a transient child that
+// returns at once is not restarted.
+// Guards I06.
+func TestAChildIsWatchedFromBeforeItRuns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := proctest.New(t, "a").Node("a")
+		var starts atomic.Int32
+		sup, err := actor.Supervise(n, actor.Spec{Children: []actor.ChildSpec{
+			actor.ChildFunc("once", func(*P) error {
+				starts.Add(1)
+				return nil
+			}).WithRestart(actor.Transient),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		settle()
+		if _, alive := n.Process(sup); !alive || starts.Load() != 1 {
+			t.Fatalf("started %d times; the supervisor alive: %v", starts.Load(), alive)
+		}
+	})
+}
+
+// Permanent children are always restarted, transient ones only after an
+// abnormal exit, temporary ones never.
+// Guards I03.
 func TestRestartPolicies(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -80,6 +179,7 @@ func TestRestartPolicies(t *testing.T) {
 		_, err := actor.Supervise(n, actor.Spec{Strategy: actor.OneForOne, Children: []actor.ChildSpec{
 			actor.ChildFunc("perm", worker),
 			actor.ChildFunc("trans", worker).WithRestart(actor.Transient),
+			actor.ChildFunc("trans2", worker).WithRestart(actor.Transient),
 			actor.ChildFunc("temp", worker).WithRestart(actor.Temporary),
 		}})
 		if err != nil {
@@ -98,6 +198,12 @@ func TestRestartPolicies(t *testing.T) {
 		if _, ok := n.Whereis("trans"); ok {
 			t.Fatal("transient child restarted after a normal exit")
 		}
+		// Nor after one with reason shutdown, which another process may give.
+		_ = n.Exit(t.Context(), pidOf(t, n, "trans2"), proc.ReasonShutdown)
+		settle()
+		if _, ok := n.Whereis("trans2"); ok {
+			t.Fatal("transient child restarted after a shutdown")
+		}
 		// A temporary child never comes back.
 		send(t, n, "temp", -1)
 		settle()
@@ -107,6 +213,7 @@ func TestRestartPolicies(t *testing.T) {
 	})
 }
 
+// Guards I05.
 func TestOneForAllKeepsFinishedChildrenFinished(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -134,6 +241,7 @@ func TestOneForAllKeepsFinishedChildrenFinished(t *testing.T) {
 	})
 }
 
+// Guards I04.
 func TestIntensityAndEscalation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -166,9 +274,11 @@ func TestIntensityAndEscalation(t *testing.T) {
 	})
 }
 
-// The restart intensity is a sliding window: with two restarts allowed in
-// 5s, crashes 3s apart never make three within any 5s, however many there
-// are, while a burst of crashes does, and the supervisor gives up.
+// The restart intensity is a sliding window, open at its far end: with two
+// restarts allowed in 5s, crashes 2.5s apart make the third exactly 5s after
+// the first, which has left the window, while a burst of crashes makes three
+// within 5s, and the supervisor gives up.
+// Guards I04.
 func TestIntensityWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -181,13 +291,15 @@ func TestIntensityWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 		downs := watch(t, n, sup)
+		// Two restarts 2.5s apart, then a third exactly Within after the
+		// first, which has left the window.
 		for range 4 {
 			crash <- struct{}{}
 			synctest.Wait()
-			time.Sleep(3 * time.Second)
+			time.Sleep(2500 * time.Millisecond)
 		}
 		if _, alive := n.Process(sup); !alive {
-			t.Fatal("the supervisor gave up on crashes 3s apart")
+			t.Fatal("the supervisor gave up on crashes 2.5s apart")
 		}
 		for range 3 {
 			select {
@@ -202,6 +314,7 @@ func TestIntensityWindow(t *testing.T) {
 	})
 }
 
+// Guards I04.
 func TestNoRestartsAllowed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -218,6 +331,7 @@ func TestNoRestartsAllowed(t *testing.T) {
 	})
 }
 
+// Guards I07.
 func TestSupervisorExitStopsChildren(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -306,26 +420,43 @@ func TestStartFailures(t *testing.T) {
 	})
 }
 
+// A spec is checked whole before any child starts: a refused one starts
+// nothing.
+// Guards I14.
 func TestSpecValidation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
 		n := c.Node("a")
+		var started atomic.Int32
+		x := actor.ChildFunc("x", func(p *P) error {
+			started.Add(1)
+			return worker(p)
+		})
 		for _, spec := range []actor.Spec{
-			{Children: []actor.ChildSpec{{Name: "raw"}}},
-			{Children: []actor.ChildSpec{actor.ChildFunc("x", worker), actor.ChildFunc("x", worker)}},
-			{Strategy: 9},
-			{AutoShutdown: 9},
-			{Children: []actor.ChildSpec{actor.ChildFunc("x", worker).WithRestart(9)}},
-			{Children: []actor.ChildSpec{actor.ChildFunc("x", worker).WithShutdown(-5)}},
+			{Children: []actor.ChildSpec{x, {Name: "raw"}}},
+			{Children: []actor.ChildSpec{x, x}},
+			{Strategy: 3},
+			{AutoShutdown: 3},
+			{Children: []actor.ChildSpec{x.WithRestart(3)}},
+			{Children: []actor.ChildSpec{x.WithShutdown(-5)}},
 			{Shutdown: -5},
-			{AutoShutdown: actor.AnySignificant, Children: []actor.ChildSpec{actor.ChildFunc("x", worker).WithSignificant(true)}},
-			{Children: []actor.ChildSpec{actor.ChildFunc("x", worker).WithRestart(actor.Transient).WithSignificant(true)}},
+			{AutoShutdown: actor.AnySignificant, Children: []actor.ChildSpec{x.WithSignificant(true)}},
+			{Children: []actor.ChildSpec{x.WithRestart(actor.Transient).WithSignificant(true)}},
 		} {
 			if _, err := actor.Supervise(n, spec); err == nil {
 				t.Errorf("accepted %+v", spec)
 			}
 		}
-		if s := actor.Strategy(9).String() + actor.Restart(9).String() + actor.AutoShutdown(9).String(); s != "Strategy(9)Restart(9)AutoShutdown(9)" {
+		if started.Load() != 0 {
+			t.Fatalf("%d children of refused specs started", started.Load())
+		}
+		if _, err := actor.Supervise(n, actor.Spec{Children: []actor.ChildSpec{actor.ChildFunc("", worker).WithRestart(3)}}); err == nil || !strings.Contains(err.Error(), "an anonymous child") {
+			t.Fatalf("an anonymous child refused with %v", err)
+		}
+		if _, err := actor.Supervise(n, actor.Spec{Shutdown: actor.Infinity, Children: []actor.ChildSpec{x.WithShutdown(actor.Infinity)}}); err != nil {
+			t.Fatalf("Infinity refused: %v", err)
+		}
+		if s := actor.Strategy(3).String() + actor.Restart(3).String() + actor.AutoShutdown(3).String(); s != "Strategy(3)Restart(3)AutoShutdown(3)" {
 			t.Fatal(s)
 		}
 		c.Stop("a")
@@ -335,6 +466,7 @@ func TestSpecValidation(t *testing.T) {
 	})
 }
 
+// Guards I16.
 func TestChildHandlerIsFreshOnRestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -390,6 +522,7 @@ func (g *exitGate) OnExit(info proc.Info, _ string) {
 // through a StopChild of another child too; StopChild forgets that child,
 // whose Down then never comes, so the held start is answered then, with a
 // new child.
+// Guards I10.
 func TestStartChildHeldThenStopChild(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := &exitGate{name: "w", entered: make(chan struct{}), release: make(chan struct{})}

@@ -58,6 +58,7 @@ func spawnReports(t *testing.T, n *proc.Node, r *reports) proc.Addr[*testpb.Ping
 	return addr
 }
 
+// Guards I19.
 func TestReplyLaterAnswersBesideTheActor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := proctest.New(t, "a").Node("a")
@@ -136,6 +137,7 @@ func (l *labelled) HandleCall(p *P, m M) (proto.Message, error) {
 	})
 }
 
+// Guards I19.
 func TestWorkersLabel(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := proctest.New(t, "a").Node("a")
@@ -199,6 +201,7 @@ func TestReplyLaterError(t *testing.T) {
 	})
 }
 
+// Guards I19.
 func TestReplyLaterPanic(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n, logs := logged(t)
@@ -240,6 +243,7 @@ func TestReplyLaterGoexit(t *testing.T) {
 	})
 }
 
+// Guards I19.
 func TestReplyLaterEndsWithTheActor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := proctest.New(t, "a").Node("a")
@@ -267,9 +271,14 @@ func TestReplyLaterEndsWithTheActor(t *testing.T) {
 	})
 }
 
+// A worker that cannot be spawned, its node stopping, is ReplyLater's
+// error, and gives its place back to the Workers, which an actor of
+// another node may share.
+// Guards I19.
 func TestReplyLaterSpawnFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		n := proctest.New(t, "a").Node("a")
+		c := proctest.New(t, "a", "b")
+		n, b := c.Node("a"), c.Node("b")
 		r := &reports{
 			w: actor.NewWorkers(1),
 			fn: func(context.Context, *proc.Process[proto.Message], int64) (*testpb.Pong, error) {
@@ -279,6 +288,9 @@ func TestReplyLaterSpawnFails(t *testing.T) {
 			returned: make(chan error, 1),
 		}
 		addr := spawnReports(t, n, r)
+		other := spawnReports(t, b, &reports{w: r.w, fn: func(_ context.Context, _ *proc.Process[proto.Message], v int64) (*testpb.Pong, error) {
+			return &testpb.Pong{N: v}, nil
+		}})
 		go func() { _, _ = addr.Call[*testpb.Pong](t.Context(), n, &testpb.Ping{N: 1}) }()
 		synctest.Wait()
 		go func() { _ = n.Stop(context.Background()) }()
@@ -286,6 +298,9 @@ func TestReplyLaterSpawnFails(t *testing.T) {
 		close(r.gate)
 		if err := within(t, r.returned); !errors.Is(err, proc.ErrNodeStopped) {
 			t.Fatalf("ReplyLater: %v", err)
+		}
+		if p, err := other.Call[*testpb.Pong](t.Context(), b, &testpb.Ping{N: 7}); err != nil || p.GetN() != 7 {
+			t.Fatalf("a call on b: %v, %v", p, err)
 		}
 	})
 }

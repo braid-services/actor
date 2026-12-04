@@ -10,6 +10,16 @@ is frozen: no fixes land there.
 This file lives at the repository's root until v0.1.0 is tagged, then is
 deleted; git keeps it.
 
+## Status
+
+Phases 0 to 2 are done (2026-12-05): bootstrap, import, and the safety net.
+`docs/INVARIANTS.md` maps 20 promises, each broken on purpose with the
+tests that failed; both mutation passes leave no survivor but one log
+record, marked equivalent; coverage is 100% and CI fails below it; the
+nightly job runs the stress suite. proc closed the window in `Node.Wait`
+the supervisor had polled past (its I34). What is left is Phase 3's audit,
+Phase 4's documentation, and the release after proc's.
+
 ## Decisions
 
 | # | Decision | Consequence |
@@ -95,14 +105,28 @@ Done when:
   `scripts/mutate.sh`), with `testdata/mutation/equivalent.txt`, and the
   weekly job.
 - Coverage at 100%, and CI fails below it.
-- Tests for two branches the import added that no test reaches on purpose:
-  `startChild` holding a start while proc reports the child
-  `StateExiting`, and `await` going on after `Node.Wait`'s noproc for a
-  process that still holds its name.
+- The two branches the import added that no test reached on purpose go,
+  not tested: `await` went on after `Node.Wait`'s noproc for a process
+  that still held its name, a window inside proc's exit that no hook
+  reaches. proc closed it (D4): a process found exited has left the
+  registry (proc's I34, 9fcaa64), so `await` returns once `Wait` does.
+  `startChild` held a start for a child proc reported `StateExiting`,
+  which no caller can tell from one answered just before the child
+  returned.
 - The nightly stress run: `go test -race -count=25 -cpu=1,2,4,8 ./...`.
 
 Done when: every invariant has a guard, both passes leave no unexplained
 survivor, and coverage is 100%.
+
+Done (2026-12-05). 68 breaks of the code, each run against the suite;
+each that broke nothing gained a test that fails with it, but two, both
+recorded in the map: a worker's place freed after its answer, which no
+test can catch, and `stop` keeping its monitor, which changes nothing a
+test can see. go-mutesting's 270 mutants: 21 lived at first, 20 killed by
+tests written for them or by deleting the code they changed, one, a log
+record, marked equivalent; gremlins' 8 survivors of 124 were killed the
+same way. The blocks of no statement, `CallsOnly.callsOnly`'s body, are
+not counted as unrun.
 
 ## Phase 3: audit and shrink
 

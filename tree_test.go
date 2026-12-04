@@ -47,6 +47,7 @@ func children(t *testing.T, n *proc.Node, sup proc.PID) map[string]string {
 // A parent restarts a child supervisor only once its whole subtree has
 // stopped, however long that takes past the parent's Shutdown, so the new
 // subtree never meets the old one: one crash stays one restart.
+// Guards I07.
 func TestSubtreeStopsBeforeItRestarts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n, logs := logged(t)
@@ -74,6 +75,7 @@ func TestSubtreeStopsBeforeItRestarts(t *testing.T) {
 
 // A child's own Shutdown overrides the supervisor's: shorter for one that
 // ignores Exit, Infinity for one whose drain takes long.
+// Guards I07.
 func TestChildShutdown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n, logs := logged(t)
@@ -184,6 +186,7 @@ func TestStartAndStopChildFromAProcess(t *testing.T) {
 
 // StartChild adds children at runtime: a pool of anonymous ones, each
 // forgotten once it ends for good, and named ones, which StopChild stops.
+// Guards I11.
 func TestStartAndStopChild(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a", "b")
@@ -270,6 +273,7 @@ func TestStartAndStopChild(t *testing.T) {
 // StartChild did, and when it is a restart: a caller that keeps no record
 // of its own children is not misled by one. Once the child has ended for
 // good, the name starts afresh.
+// Guards I10.
 func TestStartChildOfARunningName(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := proctest.New(t, "a").Node("a")
@@ -348,6 +352,7 @@ func TestChildren(t *testing.T) {
 // What StartChild refuses: a caller on another node, a spec it would
 // refuse in Spec, a child that cannot start; and what a supervisor refuses
 // from a call.
+// Guards I11, I12.
 func TestStartChildRefusals(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a", "b")
@@ -379,6 +384,7 @@ func TestStartChildRefusals(t *testing.T) {
 
 // A group restart stops a temporary child for good; one StartChild added is
 // then forgotten.
+// Guards I05, I11.
 func TestGroupRestartForgetsTemporaryChildren(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -400,12 +406,14 @@ func TestGroupRestartForgetsTemporaryChildren(t *testing.T) {
 // Significant children end their supervisor, with reason shutdown: when any
 // ends for good, or when all have, as AutoShutdown says. A significant
 // child that is restarted, or that StopChild stops, does not.
+// Guards I13.
 func TestSignificantChildren(t *testing.T) {
 	t.Run("any", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			n := proctest.New(t, "a").Node("a")
 			sup, err := actor.Supervise(n, actor.Spec{AutoShutdown: actor.AnySignificant, Children: []actor.ChildSpec{
 				actor.ChildFunc("job", worker).WithRestart(actor.Transient).WithSignificant(true),
+				actor.ChildFunc("job2", worker).WithRestart(actor.Transient).WithSignificant(true),
 				actor.ChildFunc("other", worker),
 			}})
 			if err != nil {
@@ -413,18 +421,22 @@ func TestSignificantChildren(t *testing.T) {
 			}
 			downs := watch(t, n, sup)
 			other := watch(t, n, pidOf(t, n, "other"))
+			job2 := watch(t, n, pidOf(t, n, "job2"))
 			job := pidOf(t, n, "job")
 			send(t, n, "job", -1) // a crash: restarted
 			restarted(t, n, "job", job)
 			if insp, _ := n.Inspect(t.Context(), sup); insp["auto_shutdown"] != "any_significant" {
 				t.Fatalf("%v", insp)
 			}
-			send(t, n, "job", 0) // done: the supervisor ends
+			send(t, n, "job", 0) // done: the supervisor ends, job2 running or not
 			if d := within(t, downs); d.Reason != proc.ReasonShutdown {
 				t.Fatalf("%+v", d)
 			}
 			if d := within(t, other); d.Reason != proc.ReasonShutdown {
 				t.Fatalf("other: %+v", d)
+			}
+			if d := within(t, job2); d.Reason != proc.ReasonShutdown {
+				t.Fatalf("job2: %+v", d)
 			}
 		})
 	})
@@ -435,6 +447,7 @@ func TestSignificantChildren(t *testing.T) {
 				actor.ChildFunc("j1", worker).WithRestart(actor.Temporary).WithSignificant(true),
 				actor.ChildFunc("j2", worker).WithRestart(actor.Temporary).WithSignificant(true),
 				actor.ChildFunc("j3", worker).WithRestart(actor.Temporary).WithSignificant(true),
+				actor.ChildFunc("other", worker), // not significant: it ends with the supervisor
 			}})
 			if err != nil {
 				t.Fatal(err)
@@ -459,6 +472,7 @@ func TestSignificantChildren(t *testing.T) {
 // A named child that outlives its Shutdown keeps its name until it exits:
 // a restart that reaches it waits for that, in order, while the supervisor
 // goes on answering, instead of failing on the name and giving up.
+// Guards I02, I08.
 func TestRestartWaitsForAStuckChild(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n, logs := logged(t)
@@ -469,6 +483,10 @@ func TestRestartWaitsForAStuckChild(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		added, err := actor.StartChild(t.Context(), n, sup, actor.ChildFunc("added", worker))
+		if err != nil {
+			t.Fatal(err)
+		}
 		stuck, crasher := pidOf(t, n, "stuck"), pidOf(t, n, "crasher")
 		send(t, n, "crasher", -1)
 		until(t, "the restart waits", func() bool { return strings.Contains(logs.String(), "restart waits") })
@@ -476,7 +494,7 @@ func TestRestartWaitsForAStuckChild(t *testing.T) {
 			t.Fatalf("started before the child before it: %v", kids) // and the supervisor answered
 		}
 		kids, err := actor.Children(t.Context(), n, sup)
-		if err != nil || len(kids) != 2 || !kids[0].Restarting || !kids[0].PID.IsZero() || !kids[1].Restarting || !kids[1].PID.IsZero() {
+		if err != nil || len(kids) != 3 || kids[2].Name != "added" || slices.ContainsFunc(kids, func(k actor.ChildInfo) bool { return !k.Restarting || !k.PID.IsZero() }) {
 			t.Fatalf("children while the restart waits: %+v, %v", kids, err)
 		}
 		if _, err := actor.StartChild(t.Context(), n, sup, actor.ChildFunc("", worker)); err == nil || !strings.Contains(err.Error(), "restart is waiting") {
@@ -484,6 +502,7 @@ func TestRestartWaitsForAStuckChild(t *testing.T) {
 		}
 		restarted(t, n, "stuck", stuck)
 		restarted(t, n, "crasher", crasher)
+		restarted(t, n, "added", added)
 		if strings.Contains(logs.String(), "level=ERROR") {
 			t.Fatalf("logs:\n%s", logs)
 		}
@@ -492,6 +511,7 @@ func TestRestartWaitsForAStuckChild(t *testing.T) {
 
 // The same one level down: a child supervisor ends only once its stuck
 // child has, so its parent never starts a new subtree beside it.
+// Guards I08.
 func TestStuckChildInASubtree(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n, logs := logged(t)
@@ -515,6 +535,7 @@ func TestStuckChildInASubtree(t *testing.T) {
 
 // StopChild of a stuck named child returns after its Shutdown; the
 // supervisor keeps it, stopped, until it exits, then forgets it.
+// Guards I08, I11.
 func TestStopAStuckChild(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -544,8 +565,111 @@ func TestStopAStuckChild(t *testing.T) {
 	})
 }
 
+// A worker has 5s to exit once told to, unless its Spec or its ChildSpec
+// says otherwise: one that takes 4s is waited for, not left behind, and one
+// that takes 6s is left behind at 5s.
+// Guards I07.
+func TestDefaultShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n, logs := logged(t)
+		sup, err := actor.Supervise(n, actor.Spec{Children: []actor.ChildSpec{
+			actor.ChildFunc("slow", draining(4*time.Second)),
+			actor.ChildFunc("slower", draining(6*time.Second)),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		if err := actor.StopChild(t.Context(), n, sup, pidOf(t, n, "slow")); err != nil || time.Since(start) != 4*time.Second {
+			t.Fatalf("stopped after %v: %v", time.Since(start), err)
+		}
+		if strings.Contains(logs.String(), "did not exit in time") {
+			t.Fatalf("logs:\n%s", logs)
+		}
+		start = time.Now()
+		if err := actor.StopChild(t.Context(), n, sup, pidOf(t, n, "slower")); err != nil || time.Since(start) != 5*time.Second {
+			t.Fatalf("stopped after %v: %v", time.Since(start), err)
+		}
+		if !strings.Contains(logs.String(), "did not exit in time") {
+			t.Fatalf("logs:\n%s", logs)
+		}
+	})
+}
+
+// A child StopChild stopped that outlives its Shutdown is kept, stopped,
+// until it exits: Children no longer lists it, the supervisor goes on with
+// its other children, and its end waits for it, so its name is free once the
+// supervisor is gone. It is told to exit, and reported late, once.
+// Guards I08.
+func TestAStoppedChildStillExitingIsWaitedFor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n, logs := logged(t)
+		sup, err := actor.Supervise(n, actor.Spec{Children: []actor.ChildSpec{
+			actor.ChildFunc("crasher", worker),
+			actor.ChildFunc("stuck", draining(150*time.Millisecond)).WithShutdown(20 * time.Millisecond),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := actor.StartChild(t.Context(), n, sup, actor.ChildFunc("after", worker)); err != nil {
+			t.Fatal(err)
+		}
+		downs := watch(t, n, sup)
+		stuck := pidOf(t, n, "stuck")
+		if err := actor.StopChild(t.Context(), n, sup, stuck); err != nil {
+			t.Fatal(err)
+		}
+		kids, err := actor.Children(t.Context(), n, sup)
+		if err != nil || len(kids) != 2 || kids[0].Name != "crasher" || kids[1].Name != "after" {
+			t.Fatalf("children %+v, %v", kids, err)
+		}
+		crasher := pidOf(t, n, "crasher")
+		send(t, n, "crasher", -1)
+		restarted(t, n, "crasher", crasher)
+		_ = n.Exit(t.Context(), sup, "killed")
+		within(t, downs)
+		if _, alive := n.Process(stuck); alive {
+			t.Fatal("the supervisor ended before its stopped child")
+		}
+		if got := strings.Count(logs.String(), "did not exit in time"); got != 1 {
+			t.Fatalf("reported late %d times:\n%s", got, logs)
+		}
+	})
+}
+
+// A Spec's child that has ended for good keeps its name in the supervisor,
+// listed with no PID: StartChild of that name is refused, as two children of
+// one name are, and StopChild of its last PID is refused, as it does not run.
+// Guards I14.
+func TestAFinishedChildKeepsItsName(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := proctest.New(t, "a").Node("a")
+		sup, err := actor.Supervise(n, actor.Spec{Children: []actor.ChildSpec{
+			actor.ChildFunc("done", worker).WithRestart(actor.Transient),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := pidOf(t, n, "done")
+		send(t, n, "done", 0)
+		until(t, "the supervisor saw done end", func() bool { return strings.HasPrefix(children(t, n, sup)["done"], "stopped") })
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err := actor.StartChild(ctx, n, sup, actor.ChildFunc("done", worker)); err == nil || !strings.Contains(err.Error(), `two children named "done"`) {
+			t.Fatalf("StartChild of a finished child's name: %v", err)
+		}
+		if err := actor.StopChild(ctx, n, sup, done); err == nil || !strings.Contains(err.Error(), "not a running child") {
+			t.Fatalf("StopChild of a finished child: %v", err)
+		}
+		if kids, err := actor.Children(ctx, n, sup); err != nil || len(kids) != 1 || kids[0].Name != "done" || !kids[0].PID.IsZero() {
+			t.Fatalf("children %+v, %v", kids, err)
+		}
+	})
+}
+
 // A child supervisor can be started and stopped at runtime; stopping it
 // waits for its subtree, past the supervisor's Shutdown.
+// Guards I07.
 func TestStartAndStopAChildSupervisor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -572,6 +696,7 @@ func TestStartAndStopAChildSupervisor(t *testing.T) {
 
 // A StartChild that fails, here because its caller gave up while the
 // supervisor waited, or because the supervisor was busy, starts nothing.
+// Guards I11.
 func TestStartChildThatFailsStartsNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -606,6 +731,7 @@ func TestStartChildThatFailsStartsNothing(t *testing.T) {
 }
 
 // Children StartChild adds come after the others in RestForOne.
+// Guards I01.
 func TestRestForOneWithAddedChildren(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -629,8 +755,36 @@ func TestRestForOneWithAddedChildren(t *testing.T) {
 	})
 }
 
+// AllSignificant counts a significant child a restart owes a start: while
+// that restart waits for the child's previous process to exit, another
+// significant child that ends does not end the supervisor.
+// Guards I13.
+func TestAllSignificantCountsAChildDueToRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n, logs := logged(t)
+		sup, err := actor.Supervise(n, actor.Spec{Strategy: actor.RestForOne, AutoShutdown: actor.AllSignificant, Shutdown: 30 * time.Millisecond, Children: []actor.ChildSpec{
+			actor.ChildFunc("done", worker).WithRestart(actor.Transient).WithSignificant(true),
+			actor.ChildFunc("crasher", worker),
+			actor.ChildFunc("stuck", draining(200*time.Millisecond)).WithRestart(actor.Transient).WithSignificant(true),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stuck := pidOf(t, n, "stuck")
+		send(t, n, "crasher", -1)
+		until(t, "the restart waits", func() bool { return strings.Contains(logs.String(), "restart waits") })
+		send(t, n, "done", 0)
+		until(t, "the supervisor saw done end", func() bool { return strings.HasPrefix(children(t, n, sup)["done"], "stopped") })
+		restarted(t, n, "stuck", stuck)
+		if _, alive := n.Process(sup); !alive {
+			t.Fatal("ended while a significant child was due to restart")
+		}
+	})
+}
+
 // A significant child StartChild added counts; one a group restart stops
 // for good does not end the supervisor.
+// Guards I13.
 func TestSignificantChildrenAddedOrStopped(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -663,6 +817,7 @@ func TestSignificantChildrenAddedOrStopped(t *testing.T) {
 // A child that calls its supervisor while it exits, as a Terminate may, is
 // answered at once, and what it sends is handled after: the supervisor's
 // wait for it does not wait for its call.
+// Guards I09.
 func TestChildCallingItsSupervisorWhileItExits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -682,9 +837,10 @@ func TestChildCallingItsSupervisorWhileItExits(t *testing.T) {
 			t.Fatal(err)
 		}
 		polite1, crasher := pidOf(t, n, "polite"), pidOf(t, n, "crasher")
+		start := time.Now()
 		send(t, n, "crasher", -1)
-		if err := within(t, answered); !errors.Is(err, actor.ErrBusy) {
-			t.Fatalf("the call got %v", err)
+		if err := within(t, answered); !errors.Is(err, actor.ErrBusy) || time.Since(start) != 100*time.Millisecond {
+			t.Fatalf("the call got %v after %v", err, time.Since(start))
 		}
 		restarted(t, n, "polite", polite1)
 		restarted(t, n, "crasher", crasher)
@@ -701,6 +857,7 @@ func TestChildCallingItsSupervisorWhileItExits(t *testing.T) {
 
 // An anonymous child supervisor's subtree holds names too: its parent
 // starts it again only once it has ended, however long past its Shutdown.
+// Guards I08.
 func TestAnonymousChildSupervisorOutlivesItsShutdown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n, logs := logged(t)
@@ -724,6 +881,7 @@ func TestAnonymousChildSupervisorOutlivesItsShutdown(t *testing.T) {
 
 // Calls that come while a supervisor stops a child quickly are answered
 // once it has, not refused.
+// Guards I09.
 func TestCallsDuringAQuickStop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")

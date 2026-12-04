@@ -15,6 +15,7 @@ import (
 
 // A Down that was already queued when its child was stopped or replaced
 // (two children crashing together under one_for_all) is ignored.
+// Guards I20.
 func TestStaleDownIsIgnored(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := &supervisor{kids: []*kid{
@@ -34,6 +35,7 @@ func TestStaleDownIsIgnored(t *testing.T) {
 
 // A restart whose start fails counts against the intensity, so a child that
 // cannot come back ends the supervisor instead of looping.
+// Guards I04.
 func TestFailedRestartEndsSupervisor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -95,6 +97,7 @@ func TestFailedRestartEndsSupervisor(t *testing.T) {
 // brings back every child the first attempt stopped, wherever it stands
 // relative to the one that failed, and still leaves down those the restart
 // rules keep down: a temporary child, and a transient one that finished.
+// Guards I05.
 func TestFailedRestartBringsBackTheWholeGroup(t *testing.T) {
 	crash := func(p *proc.Process[proto.Message]) error {
 		if _, err := p.Receive(); err != nil {
@@ -184,6 +187,7 @@ func TestFailedRestartBringsBackTheWholeGroup(t *testing.T) {
 // running as far as the supervisor knows: it waits for the Down. The child
 // has then been restarted, and is the answer, or forgotten, and the spec
 // starts.
+// Guards I10.
 func TestStartChildWaitsForTheDownOfItsName(t *testing.T) {
 	for _, crash := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {

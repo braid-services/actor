@@ -25,15 +25,19 @@ jobs:
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
+      - name: Invariants (every invariant of docs/INVARIANTS.md has a guard)
+        run: scripts/invariants.sh
       - name: Test
         run: go test -race -count=1 ./...
-      # Measured, and the statements no test runs listed; Phase 2 of PLAN.md
-      # holds it at 100%.
-      - name: Coverage of the package
+      # Every statement, not a total rounded to 100.0%, which one missed
+      # statement in two thousand still prints. A block of no statement, an
+      # empty method's body, is none.
+      - name: Coverage of the package (must stay at 100%)
         run: |
           go test -count=1 -coverprofile="$RUNNER_TEMP/cover.out" -coverpkg=. .
           echo "coverage of .: $(go tool cover -func="$RUNNER_TEMP/cover.out" | awk '/^total:/ {print $3}')"
-          awk 'NR > 1 { runs[$1] += $NF } END { for (b in runs) if (runs[b] == 0) print "not run: " b }' "$RUNNER_TEMP/cover.out" | sort
+          uncovered=$(awk 'NR > 1 && $2 > 0 { runs[$1] += $NF } END { for (b in runs) if (runs[b] == 0) print b }' "$RUNNER_TEMP/cover.out" | sort)
+          [ -z "$uncovered" ] || { echo "statements no test runs:"; echo "$uncovered"; exit 1; }
 
   generate:
     name: generated code

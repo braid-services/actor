@@ -2,6 +2,7 @@ package actor_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -77,6 +78,7 @@ func downOf(t *testing.T, ch <-chan proc.Msg[proto.Message], ref proc.Ref, pid p
 // A process on another node asks a supervisor for a child by a factory's
 // name, and monitors the child once it has started: the child is the
 // supervisor's, and the caller hears of its exit.
+// Guards I15.
 func TestStartChildFrom(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, sup, p, got := placing(t)
@@ -113,6 +115,7 @@ func TestStartChildFrom(t *testing.T) {
 // A child that exits at once has started: StartChildFrom returns it, and the
 // monitor's Down comes, with noproc when the child had exited before the
 // monitor reached it (D7), as it all but always has.
+// Guards I15.
 func TestStartChildFromOfAChildThatExitsAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		_, sup, p, got := placing(t)
@@ -129,6 +132,7 @@ func TestStartChildFromOfAChildThatExitsAtOnce(t *testing.T) {
 // What a factory refuses with is StartChildFrom's error, as the factory
 // returned it; so is the lack of a factory of the name, or an argument it
 // does not take. None leaves a monitor behind.
+// Guards I15.
 func TestStartChildFromRefusals(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, sup, p, got := placing(t)
@@ -153,10 +157,16 @@ func TestStartChildFromRefusals(t *testing.T) {
 		if _, _, err := actor.StartChildFrom(t.Context(), c.Node("a"), sup, "worker", &testpb.Reserve{Id: "x"}, actor.WithMonitor()); err == nil {
 			t.Fatal("a node monitors")
 		}
+		// No argument is refused before the call.
+		if _, _, err := actor.StartChildFrom(t.Context(), p, sup, "worker", nil); err == nil {
+			t.Fatal("no argument")
+		} else if _, remote := errors.AsType[*proc.RemoteError](err); remote {
+			t.Fatalf("no argument refused by the supervisor: %v", err)
+		}
 		// An argument of a type the supervisor's node does not know.
 		unknown := &actorv1.Control{Op: &actorv1.Control_StartFrom{StartFrom: &actorv1.StartFrom{Factory: "worker", Arg: &anypb.Any{TypeUrl: "type.googleapis.com/no.Such"}}}}
-		if _, err := proc.AddrOf[proto.Message](sup).Call[*actorv1.Started](t.Context(), c.Node("a"), unknown); err == nil {
-			t.Fatal("an unknown argument accepted")
+		if _, err := proc.AddrOf[proto.Message](sup).Call[*actorv1.Started](t.Context(), c.Node("a"), unknown); err == nil || !strings.Contains(err.Error(), "no.Such") {
+			t.Fatalf("an unknown argument: %v", err)
 		}
 		if kids, err := actor.Children(t.Context(), p, sup); err != nil || len(kids) != 0 {
 			t.Fatalf("children %+v, %v", kids, err)
@@ -171,6 +181,7 @@ func TestStartChildFromRefusals(t *testing.T) {
 // A named child that runs is not started again: its PID comes back with
 // ErrAlreadyStarted, monitored, so a caller whose first answer was lost
 // finds it again.
+// Guards I10.
 func TestStartChildFromOfARunningName(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, sup, p, got := placing(t)
@@ -190,6 +201,7 @@ func TestStartChildFromOfARunningName(t *testing.T) {
 
 // WithLink links the caller to the child: its exit ends the caller, or
 // reaches it as an Exited if it traps exits.
+// Guards I15.
 func TestStartChildFromWithLink(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, sup, p, got := placing(t)
@@ -208,6 +220,7 @@ func TestStartChildFromWithLink(t *testing.T) {
 
 // A factory can build a supervisor, which gets the monitor as a worker
 // does.
+// Guards I15.
 func TestStartChildFromOfASupervisor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, sup, p, got := placing(t)
@@ -224,6 +237,7 @@ func TestStartChildFromOfASupervisor(t *testing.T) {
 }
 
 // A factory is named, and built with ChildFactory.
+// Guards I14.
 func TestFactoryValidation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := proctest.New(t, "a").Node("a")

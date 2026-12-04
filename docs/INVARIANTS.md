@@ -1,0 +1,395 @@
+# Invariants
+
+What `actor` promises, a section each, as the code keeps it now. Each says
+where the code keeps the promise and which tests fail when it does not:
+every test named under **Guards** failed when the invariant was broken on
+purpose (the edit is under **Broken on purpose**), and says so in the line
+above its func (`// Guards I07.`). `scripts/invariants.sh` fails CI when an
+invariant has no guard, or a guard names none.
+
+IDs are stable: an invariant that goes keeps its number retired, and a new
+one takes the next.
+
+The breaks were made on 2026-12-05, each edit run with `go test -race` and
+undone. "Hung" is a test that ran out `-timeout`, or ended in synctest's
+deadlock panic, which stops the package there. Where nothing failed, the
+test named was written or extended then, and fails with the edit.
+
+- [I01](#i01-the-strategy-says-which-children-restart): The strategy says which children restart
+- [I02](#i02-children-start-in-order-and-stop-in-reverse-order): Children start in order and stop in reverse order
+- [I03](#i03-the-restart-policy-says-when-a-child-restarts): The restart policy says when a child restarts
+- [I04](#i04-too-many-restarts-end-the-supervisor-abnormally): Too many restarts end the supervisor, abnormally
+- [I05](#i05-a-group-restart-brings-back-what-was-running): A group restart brings back what was running
+- [I06](#i06-a-child-is-watched-from-before-it-runs): A child is watched from before it runs
+- [I07](#i07-a-stop-is-bounded-and-an-end-stops-every-child): A stop is bounded, and an end stops every child
+- [I08](#i08-nothing-starts-under-a-name-an-old-process-holds): Nothing starts under a name an old process holds
+- [I09](#i09-a-supervisor-waiting-for-a-child-holds-no-caller-for-long): A supervisor waiting for a child holds no caller for long
+- [I10](#i10-a-start-of-a-name-whose-child-has-gone-waits-for-its-down): A start of a name whose child has gone waits for its Down
+- [I11](#i11-an-added-child-is-forgotten-once-it-ends-for-good): An added child is forgotten once it ends for good
+- [I12](#i12-startchild-only-from-the-supervisors-node): StartChild only from the supervisor's node
+- [I13](#i13-significant-children-end-their-supervisor-as-autoshutdown-says): Significant children end their supervisor as AutoShutdown says
+- [I14](#i14-a-spec-is-checked-whole-before-anything-starts): A spec is checked whole before anything starts
+- [I15](#i15-startchildfrom-answers-what-the-supervisor-decided): StartChildFrom answers what the supervisor decided
+- [I16](#i16-the-handler-loop-ends-only-as-its-handler-says): The handler loop ends only as its handler says
+- [I17](#i17-a-trapping-actor-ends-with-its-parent): A trapping actor ends with its parent
+- [I18](#i18-callsonly-drops-what-is-sent): CallsOnly drops what is sent
+- [I19](#i19-workers-bound-what-runs-beside-the-actor): Workers bound what runs beside the actor
+- [I20](#i20-only-a-childs-current-monitor-reports-its-exit): Only a child's current monitor reports its exit
+
+## I01 The strategy says which children restart
+
+A child's exit restarts what the supervisor's strategy says: `OneForOne`
+the child alone, `OneForAll` every child, `RestForOne` the child and every
+child after it, those `StartChild` added included.
+
+- **Enforced by:** `restart` (`lo`, `hi`)
+- **Guards:** TestStrategies, TestRestForOneWithAddedChildren
+- **Broken on purpose:** `OneForAll` restarted only the child:
+  TestStrategies and 12 others. `RestForOne` restarted only the child:
+  TestStrategies, TestRestForOneWithAddedChildren and 2 others.
+
+## I02 Children start in order and stop in reverse order
+
+A supervisor starts its children in order, its `Spec`'s and then those
+`StartChild` added, and a restart starts what it owes in that order. It
+stops them in reverse order, when it ends and when a group restart stops
+them. `StartChild` adds no child while a restart owes a start, since the
+child would start before those it owes.
+
+- **Enforced by:** `run`, `resume`, `stopAll`, `restart` (its stop loop),
+  `add`
+- **Guards:** TestChildrenStartInOrderAndStopInReverse,
+  TestRestartWaitsForAStuckChild
+- **Broken on purpose:** `run` started the children from the last, and
+  `restart` and `stopAll` stopped them from the first: nothing failed;
+  TestChildrenStartInOrderAndStopInReverse was written, which fails with
+  each. `resume` started them from the last: TestRestartWaitsForAStuckChild,
+  TestChildrenStartInOrderAndStopInReverse. `add` started a child
+  while a restart waited: TestRestartWaitsForAStuckChild.
+
+## I03 The restart policy says when a child restarts
+
+A permanent child is always restarted, a transient one only after an exit
+with a reason other than `normal` and `shutdown`, a temporary one never.
+
+- **Enforced by:** `restartable`
+- **Guards:** TestRestartPolicies
+- **Broken on purpose:** a transient child was restarted after
+  `shutdown`: nothing failed; TestRestartPolicies gained the case. After
+  `normal`: TestRestartPolicies and 10 others. A temporary child was
+  restarted: TestRestartPolicies and 2 others.
+
+## I04 Too many restarts end the supervisor, abnormally
+
+A supervisor that would restart more than `MaxRestarts` times within
+`Within` ends instead, with `ReasonMaxRestarts`, which is abnormal, so its
+own supervisor restarts it. A restart that fails to start a child counts as
+another, so one that keeps failing ends the supervisor too.
+
+- **Enforced by:** `restart` (`history`), `resume`
+- **Guards:** TestIntensityAndEscalation, TestIntensityWindow,
+  TestNoRestartsAllowed, TestFailedRestartEndsSupervisor
+- **Broken on purpose:** one restart more was allowed:
+  TestIntensityAndEscalation, TestFailedRestartEndsSupervisor. No restart
+  left the window: TestIntensityWindow hung. A failed start ended the
+  restart without retrying: TestFailedRestartEndsSupervisor and 1 other.
+  The supervisor gave up with reason `normal`: TestIntensityAndEscalation,
+  TestIntensityWindow, TestNoRestartsAllowed,
+  TestFailedRestartEndsSupervisor.
+
+## I05 A group restart brings back what was running
+
+A group restart starts again only the child that exited and the children
+that were running when it stopped them: a transient child that had ended
+normally stays ended, and a temporary one is stopped for good. What it owes
+stays owed when a start fails, so the retry brings back the whole group.
+
+- **Enforced by:** `restart` (`pending`)
+- **Guards:** TestOneForAllKeepsFinishedChildrenFinished,
+  TestGroupRestartForgetsTemporaryChildren,
+  TestFailedRestartBringsBackTheWholeGroup
+- **Broken on purpose:** every child but the temporary ones was owed a
+  start, running or not: TestOneForAllKeepsFinishedChildrenFinished. Every
+  running child was, temporary ones too:
+  TestGroupRestartForgetsTemporaryChildren,
+  TestOneForAllKeepsFinishedChildrenFinished,
+  TestFailedRestartBringsBackTheWholeGroup and 3 others. Each restart
+  forgot what an earlier one owed: TestFailedRestartBringsBackTheWholeGroup.
+
+## I06 A child is watched from before it runs
+
+A child is spawned monitored by its supervisor and linked to it, before it
+runs: its exit is seen with its own reason however soon it comes, never
+`noproc`, and the link ends it if the supervisor ends without stopping it.
+The link goes one way: the supervisor does not trap exits, and a child's
+exit is its monitor's `Down`.
+
+- **Enforced by:** `ChildFunc` and `ChildSupervisor` (`SpawnMonitor`),
+  `childOpts` (`LinkParent`)
+- **Guards:** TestAChildIsWatchedFromBeforeItRuns,
+  TestChildrenAreLinkedToTheirSupervisor, TestRestartsLeaveOneLinkPerChild
+- **Broken on purpose:** a child was spawned, then monitored a moment
+  later: only TestFailedRestartBringsBackTheWholeGroup failed;
+  TestAChildIsWatchedFromBeforeItRuns was written. No `LinkParent`:
+  TestChildrenAreLinkedToTheirSupervisor, TestRestartsLeaveOneLinkPerChild
+  and 1 other.
+
+## I07 A stop is bounded, and an end stops every child
+
+Stopping a child tells it to exit with `shutdown` and waits until it is
+gone, up to its `Shutdown`: the `Spec`'s for a worker, 5s unless set, and
+`Infinity` for a child supervisor, whose subtree stops in order. A
+supervisor that ends, for any reason, stops all its children first.
+
+- **Enforced by:** `stop`, `shutdownOf`, `await`, `run` (its deferred
+  `stopAll`)
+- **Guards:** TestChildShutdown, TestDefaultShutdown,
+  TestSupervisorExitStopsChildren, TestSubtreeStopsBeforeItRestarts,
+  TestStartAndStopAChildSupervisor
+- **Broken on purpose:** `stop` did not wait: TestChildShutdown,
+  TestDefaultShutdown, TestSubtreeStopsBeforeItRestarts and 6 others, then
+  the package hung. `await` did not return once the child was gone, only at
+  its `Shutdown`: those five and 33 others, each run alone. A worker's
+  default `Shutdown` was 1s: TestDefaultShutdown, then the package hung. It
+  was `Infinity`: TestDefaultShutdown. A
+  child supervisor had a worker's `Shutdown`:
+  TestSubtreeStopsBeforeItRestarts, TestStartAndStopAChildSupervisor.
+  `stop` did not tell the child to exit: TestChildShutdown,
+  TestDefaultShutdown, TestSupervisorExitStopsChildren,
+  TestSubtreeStopsBeforeItRestarts and 12 others, then the package hung. No
+  `stopAll`: TestSupervisorExitStopsChildren,
+  TestSubtreeStopsBeforeItRestarts, TestStartAndStopAChildSupervisor and 4
+  others.
+
+## I08 Nothing starts under a name an old process holds
+
+A goroutine cannot be killed: a child that outlives its `Shutdown`, a
+restart's stop or `StopChild`'s, is left behind, monitored, when it holds a
+name, its own or, for a supervisor, its subtree's. A restart that reaches it
+waits for its exit before starting it and the children after it, while the
+supervisor goes on with its mailbox, and the supervisor's own end waits for
+it, so a supervisor started in its place meets no old process under its
+names. `Node.Wait` returns only once the process has left the registry, its
+name free (proc's I34).
+
+- **Enforced by:** `stop` (`kid.left`), `resume`, `exited` (`leftRef`),
+  `stopAll`
+- **Guards:** TestRestartWaitsForAStuckChild, TestStopAStuckChild,
+  TestStuckChildInASubtree, TestAnonymousChildSupervisorOutlivesItsShutdown,
+  TestAStoppedChildStillExitingIsWaitedFor
+- **Broken on purpose:** `resume` did not wait: TestRestartWaitsForAStuckChild,
+  TestAnonymousChildSupervisorOutlivesItsShutdown and 1 other. `stopAll`
+  did not wait: TestStuckChildInASubtree,
+  TestAnonymousChildSupervisorOutlivesItsShutdown,
+  TestAStoppedChildStillExitingIsWaitedFor. `stop` kept no child behind:
+  TestRestartWaitsForAStuckChild, TestStopAStuckChild,
+  TestStuckChildInASubtree, TestAnonymousChildSupervisorOutlivesItsShutdown,
+  TestAStoppedChildStillExitingIsWaitedFor and 1 other. Nor an anonymous
+  supervisor: TestAnonymousChildSupervisorOutlivesItsShutdown. `forget`
+  dropped a child `StopChild` had left behind before it exited, so the
+  supervisor's end did not wait for it: nothing failed;
+  TestAStoppedChildStillExitingIsWaitedFor was written.
+
+## I09 A supervisor waiting for a child holds no caller for long
+
+While it waits for a child to exit, a supervisor takes what is queued, to
+handle after the wait. Once the wait has lasted `busyAfter` (100ms), and
+not before, it answers the calls among it with `ErrBusy`: a child that
+calls its supervisor as it exits holds up no chain of supervisors, and a
+quick stop answers every call.
+
+- **Enforced by:** `await`, `drain`
+- **Guards:** TestChildCallingItsSupervisorWhileItExits,
+  TestCallsDuringAQuickStop
+- **Broken on purpose:** `drain` never answered `ErrBusy`:
+  TestChildCallingItsSupervisorWhileItExits. It did at once:
+  TestCallsDuringAQuickStop, TestChildCallingItsSupervisorWhileItExits.
+  `await` did not drain:
+  TestChildCallingItsSupervisorWhileItExits.
+
+## I10 A start of a name whose child has gone waits for its Down
+
+`StartChild` or `StartChildFrom` of a name whose child runs answers that
+child's PID with `ErrAlreadyStarted`. One whose child has exited, and whose
+exit the supervisor has yet to handle, is held, and answered once it has:
+with the child restarted, or with a fresh start of the spec if the child is
+forgotten, by its `Down` or by `StopChild`.
+
+- **Enforced by:** `startChild`, `answerHeld` (after each `Down` in `run`,
+  and in `stopChild`)
+- **Guards:** TestStartChildWaitsForTheDownOfItsName,
+  TestStartChildHeldThenStopChild, TestStartChildOfARunningName,
+  TestStartChildFromOfARunningName
+- **Broken on purpose:** a start of a gone child was answered at once:
+  TestStartChildWaitsForTheDownOfItsName, TestStartChildHeldThenStopChild.
+  Held starts were not answered after a `Down`:
+  TestStartChildWaitsForTheDownOfItsName hung. Nor after `StopChild`:
+  TestStartChildHeldThenStopChild. A running child's PID came back without
+  `ErrAlreadyStarted`: TestStartChildOfARunningName,
+  TestStartChildFromOfARunningName and 2 others.
+
+## I11 An added child is forgotten once it ends for good
+
+A child `StartChild` or `StartChildFrom` added is forgotten once it will not
+run again: a temporary one that exits, a transient one that ends normally,
+one a group restart stops for good, and one `StopChild` stops, whatever its
+`Restart`; one left behind past its `Shutdown` once it exits. One that fails
+to start is never added.
+
+- **Enforced by:** `forget`, `stopChild`, `add`
+- **Guards:** TestStartAndStopChild, TestGroupRestartForgetsTemporaryChildren,
+  TestStopAStuckChild, TestStartChildRefusals,
+  TestStartChildThatFailsStartsNothing
+- **Broken on purpose:** nothing was forgotten: TestStartAndStopChild,
+  TestGroupRestartForgetsTemporaryChildren, TestStopAStuckChild and 2
+  others. `StopChild` kept the child: TestStartAndStopChild,
+  TestStartChildThatFailsStartsNothing and 1 other. A child that failed to
+  start was kept: TestStartChildRefusals.
+
+## I12 StartChild only from the supervisor's node
+
+A supervisor refuses `StartChild` from a caller of another node: the spec,
+Go functions, is handed over in this binary's memory, by an id another
+binary would give to another spec.
+
+- **Enforced by:** `control`
+- **Guards:** TestStartChildRefusals
+- **Broken on purpose:** a `StartChild` from another node was taken:
+  TestStartChildRefusals.
+
+## I13 Significant children end their supervisor as AutoShutdown says
+
+A significant child that ends for good ends its supervisor, with reason
+`shutdown`, once its other children are stopped: the first to end under
+`AnySignificant`, the last under `AllSignificant`, which counts one a
+restart owes a start. One that `StopChild` stops ends nothing, nor one that
+is restarted.
+
+- **Enforced by:** `exited`, `significantLeft`
+- **Guards:** TestSignificantChildren, TestSignificantChildrenAddedOrStopped,
+  TestAllSignificantCountsAChildDueToRestart
+- **Broken on purpose:** `AnySignificant` waited for every significant
+  child: nothing failed; TestSignificantChildren's case gained a second
+  one. A significant child a restart owed a start was not counted: nothing
+  failed; TestAllSignificantCountsAChildDueToRestart was written.
+  Significant children ended nothing: TestSignificantChildren,
+  TestSignificantChildrenAddedOrStopped.
+
+## I14 A spec is checked whole before anything starts
+
+`Supervise`, `StartChild` and `StartChildFrom` check a spec before they
+start anything, and refuse it with an error: an enum value out of range, a
+negative `Shutdown` other than `Infinity`, two children of one name (one
+of the `Spec`'s that has ended for good included), a significant child
+that is permanent or under a supervisor with no `AutoShutdown`, a child
+spec or a factory not built by this package.
+
+- **Enforced by:** `Spec.validate`, `validateChild`
+- **Guards:** TestSpecValidation, TestFactoryValidation,
+  TestAFinishedChildKeepsItsName
+- **Broken on purpose:** `Supervise` checked nothing: TestSpecValidation,
+  TestFactoryValidation. A permanent child could be significant:
+  TestSpecValidation. Two children could share a name: nothing failed, as
+  a `Spec`'s second child of a name failed to spawn instead, after the
+  first had started; TestSpecValidation now checks that no child starts,
+  and TestAFinishedChildKeepsItsName was written, where nothing else
+  refuses the name.
+
+## I15 StartChildFrom answers what the supervisor decided
+
+`StartChildFrom`'s error is the factory's refusal as the factory returned
+it, matching it with `errors.Is` across nodes, or `ErrNoFactory`.
+`WithMonitor` and `WithLink` watch the child once the supervisor has
+answered with it, and nothing for a start refused.
+
+- **Enforced by:** `StartChildFrom`, `control`
+- **Guards:** TestStartChildFrom, TestStartChildFromRefusals,
+  TestStartChildFromWithLink, TestStartChildFromOfAChildThatExitsAtOnce,
+  TestStartChildFromOfASupervisor
+- **Broken on purpose:** a factory's refusal was replaced by another error:
+  TestStartChildFromRefusals. `WithMonitor` monitored nothing:
+  TestStartChildFrom, TestStartChildFromOfAChildThatExitsAtOnce,
+  TestStartChildFromOfASupervisor and 1 other. `WithLink` linked nothing:
+  TestStartChildFromWithLink. A refused start was monitored:
+  TestStartChildFromRefusals.
+
+## I16 The handler loop ends only as its handler says
+
+`HandleMessage`'s error ends the actor with it; `HandleCall`'s is the
+reply, and the actor goes on. `ErrStop` ends it normally, replying first
+from a call. `Terminate` runs however the actor ends, a panic included, but
+not after `Init` fails. `Child` builds a fresh handler for each start.
+
+- **Enforced by:** `Run`, `Child`
+- **Guards:** TestRunLifecycle, TestRunExits, TestInitFailureSkipsTerminate,
+  TestChildHandlerIsFreshOnRestart
+- **Broken on purpose:** `HandleCall`'s error ended the actor:
+  TestRunLifecycle and 2 others. `ErrStop` from a call ended it without a
+  reply: TestRunLifecycle. `Terminate` was skipped on a panic:
+  TestRunExits. `HandleMessage`'s error was ignored: TestRunExits,
+  TestChildHandlerIsFreshOnRestart and 1 other. `Child` built one handler
+  for every start: TestChildHandlerIsFreshOnRestart. `Terminate` ran after
+  `Init` failed: TestInitFailureSkipsTerminate.
+
+## I17 A trapping actor ends with its parent
+
+An actor that traps exits and gets an `Exited` from its parent ends with
+the parent's reason, as a process that does not trap exits would.
+
+- **Enforced by:** `Run`
+- **Guards:** TestExitFromParentEndsTheActor
+- **Broken on purpose:** the parent's `Exited` went to `HandleExited` as
+  any other: TestExitFromParentEndsTheActor.
+
+## I18 CallsOnly drops what is sent
+
+A `CallsOnly` handler drops, with a warning, a message sent without a call,
+and goes on. `Run` panics for a `CallsOnly` handler without `HandleCall`.
+
+- **Enforced by:** `CallsOnly.HandleMessage`, `Run`
+- **Guards:** TestCallsOnly, TestCallsOnlyWithoutHandleCallPanics
+- **Broken on purpose:** a message sent ended the actor: TestCallsOnly.
+  `Run` took a `CallsOnly` handler without `HandleCall`:
+  TestCallsOnlyWithoutHandleCallPanics.
+
+## I19 Workers bound what runs beside the actor
+
+`ReplyLater` runs at most n workers at once, across every label of one
+`Workers`, and past that answers `ErrWorkersBusy` at once, never waiting:
+waiting would hold up the actor, and deadlock it when a worker calls it
+back. A worker is linked to its actor. A panic in fn answers the call
+"panic: …". A worker that cannot be spawned gives its place back.
+
+- **Enforced by:** `Workers.ReplyLater`
+- **Guards:** TestReplyLaterAnswersBesideTheActor, TestWorkersLabel,
+  TestReplyLaterPanic, TestReplyLaterEndsWithTheActor,
+  TestReplyLaterSpawnFails
+- **Broken on purpose:** `ReplyLater` waited for a place:
+  TestReplyLaterAnswersBesideTheActor, TestWorkersLabel hung. A panic
+  answered nothing: TestReplyLaterPanic hung. Workers were not linked:
+  TestReplyLaterEndsWithTheActor. A failed spawn kept its place: nothing
+  failed; TestReplyLaterSpawnFails gained an actor of another node sharing
+  the `Workers`.
+
+## I20 Only a child's current monitor reports its exit
+
+A `Down` is a child's exit only when it is of the monitor the supervisor
+holds of the child's current process: one of a process the supervisor
+stopped or replaced changes nothing.
+
+- **Enforced by:** `exited`
+- **Guards:** TestStaleDownIsIgnored
+- **Broken on purpose:** any `Down` was taken for the first running child's:
+  TestStaleDownIsIgnored panicked. `stop` left the child monitored: nothing
+  failed, as `exited` ignores the `Down` of a monitor it no longer holds,
+  so `stop`'s `Demonitor` only spares the message.
+
+## What this map leaves open
+
+- A worker's place is free before its answer is sent (`answer` frees it,
+  then replies), so a caller that has the answer finds it free. No test can
+  hold a worker between the two, as no hook of proc runs there: swapping
+  them fails nothing. Read `answer` when changing it.
+- Timing: the suite runs in synctest bubbles, where time stands still while
+  anything can run. A race the bubble hides is what the nightly stress run,
+  25 times on 1, 2, 4 and 8 CPUs, is for.

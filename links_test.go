@@ -91,12 +91,15 @@ func TestHandleExited(t *testing.T) {
 }
 
 // An Exited from its parent ends an actor that traps exits, with the parent's
-// reason: a child spawned with LinkParent never outlives its parent.
+// reason: a child spawned with LinkParent never outlives its parent. One
+// from another process goes to HandleExited, as for an actor with no parent.
+// Guards I17.
 func TestExitFromParentEndsTheActor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
 		n := c.Node("a")
-		h := newTrapping(nil)
+		other, _ := n.Spawn[*testpb.Ping](func(p *P) error { _, err := p.Receive(); return err })
+		h := newTrapping(other)
 		release := make(chan struct{})
 		if _, err := n.Spawn[proto.Message](func(p *proc.Process[proto.Message]) error {
 			if _, err := p.Spawn(actor.Run[*testpb.Ping](exits{h}), proc.LinkParent()); err != nil {
@@ -108,6 +111,10 @@ func TestExitFromParentEndsTheActor(t *testing.T) {
 			t.Fatal(err)
 		}
 		within(t, h.ready)
+		_ = n.Exit(t.Context(), other, "gone")
+		if got := within(t, h.seen); got != "exit gone" {
+			t.Fatalf("another process's Exited: %s", got)
+		}
 		close(release)
 		err := within(t, h.ended)
 		if ee, ok := errors.AsType[*proc.ExitError](err); !ok || ee.Reason != "bye" {
@@ -123,6 +130,7 @@ func TestExitFromParentEndsTheActor(t *testing.T) {
 
 // A supervisor's children, and a child supervisor's, are linked to their
 // supervisor: whatever ends it tells them to exit too.
+// Guards I06.
 func TestChildrenAreLinkedToTheirSupervisor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -152,6 +160,7 @@ func TestChildrenAreLinkedToTheirSupervisor(t *testing.T) {
 
 // Restarts leave the supervisor with a link and a monitor per child, not
 // more.
+// Guards I06.
 func TestRestartsLeaveOneLinkPerChild(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")

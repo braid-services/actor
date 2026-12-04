@@ -24,6 +24,7 @@ func (p plain) HandleMessage(_ *P, m M) error {
 	return nil
 }
 
+// Guards I16.
 func TestRunLifecycle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -61,6 +62,7 @@ func TestRunLifecycle(t *testing.T) {
 	})
 }
 
+// Guards I16.
 func TestRunExits(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -107,6 +109,7 @@ func TestRunExits(t *testing.T) {
 	}
 }
 
+// Guards I16.
 func TestInitFailureSkipsTerminate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -188,6 +191,7 @@ func (quoter) HandleCall(_ *P, m M) (proto.Message, error) {
 	return &testpb.Pong{N: m.Body.GetN() + 1}, nil
 }
 
+// Guards I18.
 func TestCallsOnly(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n, logs := logged(t)
@@ -215,6 +219,7 @@ type quoterByValue struct{ actor.CallsOnly[*testpb.Ping] }
 
 func (*quoterByValue) HandleCall(*P, M) (proto.Message, error) { return &testpb.Pong{}, nil }
 
+// Guards I18.
 func TestCallsOnlyWithoutHandleCallPanics(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		defer func() {

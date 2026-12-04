@@ -731,24 +731,23 @@ func (s *supervisor) build(r *actorv1.StartFrom) (ChildSpec, error) {
 	}
 	arg, err := r.GetArg().UnmarshalNew()
 	if err != nil {
-		return ChildSpec{}, fmt.Errorf("actor: StartChildFrom: %w", err)
+		return ChildSpec{}, fmt.Errorf("actor: StartChildFrom: an argument of %q: %w", r.GetArg().GetTypeUrl(), err)
 	}
 	return f.build(arg)
 }
 
 // startChild answers the StartChild or StartChildFrom call m for spec. A
-// child of spec's name that runs is the answer. One that proc reports
-// exiting (proc.StateExiting), or that has exited and whose Down the
-// supervisor has yet to handle, is not: the call is held, and answered
-// afresh after each Down the supervisor handles and each StopChild that
-// forgets a child, held again while that is still so. The child's Down
-// comes, since the supervisor monitors every child that runs, and by then
-// it has been restarted or forgotten; unless StopChild forgot it, taking
-// the monitor back.
+// child of spec's name that runs is the answer. One that has exited, and
+// whose Down the supervisor has yet to handle, is not: the call is held,
+// and answered afresh after each Down the supervisor handles and each
+// StopChild that forgets a child, held again while that is still so. The
+// child's Down comes, since the supervisor monitors every child that runs,
+// and by then it has been restarted or forgotten; unless StopChild forgot
+// it, taking the monitor back.
 func (s *supervisor) startChild(m proc.Msg[proto.Message], spec ChildSpec) {
 	if i := slices.IndexFunc(s.kids, func(k *kid) bool { return k.running && spec.Name != "" && k.spec.Name == spec.Name }); i >= 0 {
 		k := s.kids[i]
-		if info, alive := s.p.Node().Process(k.pid); !alive || info.State == proc.StateExiting {
+		if _, alive := s.p.Node().Process(k.pid); !alive {
 			s.held = append(s.held, heldStart{m, spec})
 			return
 		}
@@ -818,7 +817,7 @@ func (s *supervisor) stopChild(pid proc.PID) error {
 			} else {
 				// Kept until it has exited, which the supervisor's end
 				// waits for, then forgotten.
-				k.dynamic, k.pending = true, false
+				k.dynamic = true
 			}
 			return nil
 		}
@@ -830,8 +829,8 @@ func (s *supervisor) stopChild(pid proc.PID) error {
 // that outlived its Shutdown.
 func (s *supervisor) exited(d proc.Down) error {
 	for i, k := range s.kids {
-		if !k.left.IsZero() && k.leftRef == d.Ref {
-			k.left = proc.PID{}
+		if k.leftRef == d.Ref { // zero, which no Down has, unless a process was left
+			k.left, k.leftRef = proc.PID{}, proc.Ref{}
 			return s.resume() // its name is free: a restart waiting on it goes on
 		}
 		if k.running && k.ref == d.Ref {
@@ -961,9 +960,9 @@ func (s *supervisor) stop(k *kid) {
 }
 
 // await waits for pid to be gone, up to d or however long with Infinity,
-// and reports whether it is: gone from Node.Process, which drops it with its
-// name. It waits with Node.Wait rather than on the mailbox, because it also
-// runs after the supervisor itself was told to exit, when Receive no longer
+// and reports whether it is: once Node.Wait returns, its name is free. It
+// waits with Node.Wait rather than on the mailbox, because it also runs
+// after the supervisor itself was told to exit, when Receive no longer
 // waits; and it drains the mailbox every 50ms meanwhile (see drain).
 func (s *supervisor) await(pid proc.PID, d time.Duration) bool {
 	n := s.p.Node()
@@ -984,13 +983,10 @@ func (s *supervisor) await(pid proc.PID, d time.Duration) bool {
 	defer tick.Stop()
 	start := time.Now()
 	for {
-		if _, alive := n.Process(pid); !alive {
-			return true
-		}
 		s.drain(time.Since(start) >= busyAfter)
 		select {
 		case <-gone:
-			gone = nil // Wait says noproc of a process exiting, which may hold its name still
+			return true
 		case <-tick.C:
 		case <-timeout:
 			return false
