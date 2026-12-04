@@ -149,18 +149,18 @@ exit, when `Receive` no longer waits.
 
 proc cannot kill a goroutine: a child that ignores its `Exit` runs on past
 its `Shutdown`, and holds its name until it returns. OTP's supervisor kills
-such a child; here it is reported and left behind, monitored (`kid.left`),
-and nothing starts under a name it holds (I08). A restart that reaches it
-waits for its exit before starting it and the children after it, and the
-supervisor goes on with its mailbox meanwhile; the supervisor's own end
-waits for it, so a supervisor started in its place meets no old process
-under its names. A `StartChild` of the name meanwhile is answered `ErrBusy`,
-to make again, unless the child is a `Spec`'s that has ended for good, whose
-name stays taken: held until the old process exits, the call would wait on a
-goroutine that may never return, and that may be the caller. So is a
-`StartChild` while a restart waits, as the child would start before those
-the restart owes a start. A child supervisor holds its subtree's names, so
-one left behind is kept even when anonymous.
+such a child; here it is reported and left behind. One that holds a name,
+its own or, for a supervisor, its subtree's, is kept, monitored
+(`kid.left`), and nothing starts under that name (I08); an anonymous worker
+is let go. A restart that reaches a child kept so waits for its exit before
+starting it and the children after it, and the supervisor goes on with its
+mailbox meanwhile; the supervisor's own end waits for it, so a supervisor
+started in its place meets no old process under its names. A `StartChild` of
+the name meanwhile is answered `ErrBusy`, to make again, unless the child is
+a `Spec`'s that has ended for good, whose name stays taken: held until the
+old process exits, the call would wait on a goroutine that may never return,
+and that may be the caller. So is a `StartChild` while a restart waits, as
+the child would start before those the restart owes a start.
 
 Waiting needs proc to be exact: once `Node.Wait` returns, or a monitor's
 `Down` of the process comes, the process has left the registry and its name

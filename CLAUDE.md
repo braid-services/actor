@@ -17,15 +17,17 @@ changes is changed there first.
 The package: `actor.go` (`Handler` and the optional interfaces, `CallsOnly`,
 `Run`, `ErrStop`, `ErrNoReply`), `supervisor.go` (`Spec`, `ChildSpec` and
 its constructors, `Factory`, `Supervise`, `StartChild`, `StartChildFrom`,
-`StopChild`, `Children`, and the supervisor's loop: restarts, stops,
-waits), `workers.go` (`Workers`, `ReplyLater`). `proto/braid/actor/v1` is
-what supervisors are called with; `internal/testpb` holds the tests'
-messages; `third_party/braid/proc/v1/proc.proto` is proc's, for buf to
-resolve `actor.proto`'s import (D6). Tests are grouped by behaviour, in files
-named for it, with shared helpers in `helpers_test.go`. `docs/INVARIANTS.md`
-is what the package promises and the tests that guard each promise;
-`scripts/` checks that map and runs mutation testing, whose equivalent
-mutants are listed in `testdata/mutation/equivalent.txt`.
+`StopChild`, `Children`, and the supervisor's loop: restarts, stops, waits),
+`workers.go` (`Workers`, `ReplyLater`). `proto/braid/actor/v1` is what
+supervisors are called with; `internal/testpb` holds the tests' messages;
+`third_party/braid/proc/v1/proc.proto` is proc's, for buf to resolve
+`actor.proto`'s import (D6). Tests are grouped by behaviour, in files named
+for it, with shared helpers in `helpers_test.go`; `example_test.go` holds
+the godoc examples. `docs/DESIGN.md` is why each part is as it is,
+`CHANGES.md` what changed, release by release, and `docs/INVARIANTS.md` is
+what the package promises and the tests that guard each promise; `scripts/`
+checks that map and runs mutation testing, whose equivalent mutants are
+listed in `testdata/mutation/equivalent.txt`.
 
 ## Working rules
 
@@ -186,6 +188,13 @@ it. The rules most easily broken:
 - **`proctest` is the cluster.** `proctest.New(t, "a", "b")` gives nodes
   linked over bufconn; supervisors and their callers on different nodes
   are a plain `go test`.
+- **Examples run outside a bubble.** An example has no `testing.T`, which
+  `synctest.Test` and `proctest.New` take, so `example_test.go` runs a real
+  node of its own (`newNode`), and each step waits on a call's answer or
+  `Node.Wait`, never on time; `Wait` answers `ErrNoProc` for a process that
+  has exited already, which an example takes as its exit. `go test -count`
+  runs an example once: to repeat them, run the test binary in a loop (`go
+  test -c`, then `-test.run '^Example'`).
 - **Black-box first.** Most tests are `package actor_test` against the
   public API; `internal_test.go` reaches the supervisor's internals.
 - **Flakes are measured, not guessed.** The nightly job runs the suite 25

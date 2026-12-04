@@ -1,10 +1,128 @@
 # actor
 
-Actors and supervisors for [braid.services/proc](https://github.com/braid-services/proc):
-a handler loop in the style of `gen_server`, supervisors that restart what
-fails, and workers that answer calls while the actor goes on.
+[![CI](https://github.com/braid-services/actor/actions/workflows/ci.yml/badge.svg)](https://github.com/braid-services/actor/actions/workflows/ci.yml)
+[![Coverage: 100%](https://img.shields.io/badge/coverage-100%25-brightgreen)](https://github.com/braid-services/actor/actions/workflows/ci.yml)
 
-It moved here from
-[floatdrop/grpcproc](https://github.com/floatdrop/grpcproc) v0.17.0's
-`actor` package, onto proc's API. No version is tagged, and the API may
-change before v0.1.0; [PLAN.md](PLAN.md) says what comes and in what order.
+Actors and supervisors for [braid.services/proc](https://github.com/braid-services/proc):
+a handler loop in the style of `gen_server`, supervisors that start
+children and restart what fails, and workers that answer calls while the
+actor goes on. Each is a proc process, which others monitor and link to as
+they would any other, from this node or another.
+
+```sh
+go get braid.services/actor
+```
+
+Go 1.27.1 or later, as for proc.
+
+**Pre-1.0.** v0.1.0, the first release, is not tagged yet; it follows
+proc's v0.1.0. Until 1.0 a minor release may change the API and the wire;
+[CHANGES.md](CHANGES.md) says what changed and how to move, from
+floatdrop/grpcproc v0.17.0's `actor` package included.
+
+## Example
+
+An actor that adds up what it is sent, under a supervisor that restarts it
+if it fails:
+
+```go
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+
+	"braid.services/actor"
+	"braid.services/proc"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/wrapperspb"
+)
+
+// Tally adds up the numbers sent to it, answers a call with the total, and
+// fails on a negative number.
+type Tally struct{ total int64 }
+
+func (t *Tally) HandleMessage(_ *proc.Process[*wrapperspb.Int64Value], m proc.Msg[*wrapperspb.Int64Value]) error {
+	if m.Body.GetValue() < 0 {
+		return errors.New("a negative number")
+	}
+	t.total += m.Body.GetValue()
+	return nil
+}
+
+func (t *Tally) HandleCall(*proc.Process[*wrapperspb.Int64Value], proc.Msg[*wrapperspb.Int64Value]) (proto.Message, error) {
+	return wrapperspb.Int64(t.total), nil
+}
+
+func main() {
+	if err := run(context.Background()); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(ctx context.Context) error {
+	node, err := proc.NewNode(proc.Config{
+		Name:     "a",
+		Resolver: proc.StaticResolver{},
+		Admit:    proc.AdmitAll,
+	})
+	if err != nil {
+		return err
+	}
+	defer node.Stop(ctx)
+
+	_, err = actor.Supervise(node, actor.Spec{Children: []actor.ChildSpec{
+		actor.Child("tally", func() *Tally { return &Tally{} }),
+	}})
+	if err != nil {
+		return err
+	}
+
+	tally := proc.Named[*wrapperspb.Int64Value]("a", "tally")
+	_ = tally.Send(ctx, node, wrapperspb.Int64(2))
+	_ = tally.Send(ctx, node, wrapperspb.Int64(3))
+	total, err := tally.Call[*wrapperspb.Int64Value](ctx, node, wrapperspb.Int64(0))
+	if err != nil {
+		return err
+	}
+	fmt.Println(total.GetValue())
+	return nil
+}
+```
+
+It prints `5`: one sender's messages arrive in order, so the call comes
+after both sends. Sent a negative number, the tally fails, and the
+supervisor starts it again under its name from a fresh `Tally`, at 0.
+
+## What is in it
+
+- `Run` turns a `Handler`, a struct whose methods take the mailbox, into a
+  process function. `HandleCall`, `HandleDown`, `HandleExited`, `Init` and
+  `Terminate` are optional.
+- `Supervise` starts a supervisor and its children, in order:
+  one-for-one, one-for-all or rest-for-one; permanent, transient or
+  temporary children; a bound on restarts, past which it fails and its own
+  supervisor takes over. A named child, or a child supervisor, that will
+  not exit is waited for, and no child starts under a name it still holds.
+- `StartChild`, `StopChild` and `Children` change and read a running
+  supervisor, `StartChild` from the supervisor's node, as a spec holds Go
+  functions; `StartChildFrom` asks one on any node for a child its factory
+  builds from a message.
+- `Workers.ReplyLater` answers a call from a process of its own, at most n
+  at once, while the actor goes on.
+
+## Documentation
+
+- [pkg.go.dev/braid.services/actor](https://pkg.go.dev/braid.services/actor):
+  the API, each identifier with its contract, and runnable examples.
+- [docs/DESIGN.md](docs/DESIGN.md): why each part is as it is, and what was
+  left out.
+- [docs/INVARIANTS.md](docs/INVARIANTS.md): every promise, where the code
+  keeps it, and the tests that fail when it breaks.
+- [CHANGES.md](CHANGES.md): what changed, release by release.
+
+## License
+
+MIT: see [LICENSE](LICENSE).

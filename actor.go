@@ -1,6 +1,7 @@
 // Package actor is optional structure on top of proc processes: a handler
-// loop in the style of gen_server, and supervisors that restart what fails.
-// It uses only proc's public API, so it can be ignored or replaced.
+// loop in the style of gen_server, supervisors that start children and
+// restart what fails, and workers that answer calls while the actor goes
+// on. It uses only proc's public API, so it can be ignored or replaced.
 //
 // An actor is a plain struct holding its dependencies, built by a
 // constructor, so it fits a DI container:

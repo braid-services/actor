@@ -12,15 +12,16 @@ deleted; git keeps it.
 
 ## Status
 
-Phases 0 to 3 are done (2026-12-05): bootstrap, import, the safety net,
-and the audit. `docs/INVARIANTS.md` maps 21 promises, each broken on
-purpose with the tests that failed; both mutation passes leave no survivor
-but one log record, marked equivalent; coverage is 100% and CI fails below
-it; the nightly job runs the stress suite. proc closed the window in
-`Node.Wait` the supervisor had polled past (its I34). `StartChildFrom` lost
-its watch options (D10), and three bugs carried over from grpcproc are
-fixed. What is left is Phase 4's documentation, and the release after
-proc's.
+Phases 0 to 4 are done (2026-12-05): bootstrap, import, the safety net, the
+audit, and the documentation. `docs/INVARIANTS.md` maps 21 promises, each
+broken on purpose with the tests that failed; both mutation passes leave no
+survivor but one log record, marked equivalent; coverage is 100% and CI
+fails below it; the nightly job runs the stress suite. proc closed the
+window in `Node.Wait` the supervisor had polled past (its I34).
+`StartChildFrom` lost its watch options (D10), and three bugs carried over
+from grpcproc are fixed. The README, the godoc's examples, `docs/DESIGN.md`
+and `CHANGES.md` are written. What is left is the release, after proc's
+(Phase 5).
 
 ## Decisions
 
@@ -165,6 +166,28 @@ leave no survivor but the log record.
 
 The README with an example, godoc examples that run, `docs/DESIGN.md`, and
 `CHANGES.md`.
+
+1. `example_test.go`: examples that run, on a node of their own: an actor
+   (`Example`), a supervisor restarting a child (`ExampleSupervise`), a
+   pool of anonymous children (`ExampleStartChild`), a factory
+   (`ExampleChildFactory`), and workers (`ExampleWorkers_ReplyLater`).
+2. The README: what the package is, a whole program, what is in it, and
+   where the rest is documented.
+3. The package doc names all three parts: the handler loop, supervisors
+   and workers.
+4. `docs/DESIGN.md` and `CHANGES.md`, begun in Phase 3, are complete for
+   v0.1.0.
+
+Done when: the examples pass, run after run; the README's program builds
+and prints what it says; and each claim of the README, the godoc and
+`docs/DESIGN.md` has been checked against the code.
+
+Done (2026-12-05). Five examples, run 1000 times with the race detector and
+1000 without, on 1 and 4 CPUs, without a failure; the README's program
+prints 5; the claims were checked against the code, and reviews corrected
+those it did not keep: of links and waits in `docs/DESIGN.md`, of anonymous
+children and other nodes in the README, and of `Child`'s type inference,
+which works.
 
 ## Phase 5: release
 
