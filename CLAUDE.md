@@ -63,7 +63,7 @@ mutants are listed in `testdata/mutation/equivalent.txt`.
 
 ```sh
 go test -race -count=1 ./...                         # the suite; always with -race
-go test -race -count=1 -run '^TestStartChildFromWithLink$' . # one test
+go test -race -count=1 -run '^TestStartChildFrom$' .  # one test
 go vet ./... && golangci-lint run ./...              # lint (config in .golangci.yml)
 test -z "$(gofmt -l .)"                              # formatting gate
 buf lint && buf generate                             # after editing a .proto
@@ -147,9 +147,11 @@ functions, to a supervisor on the caller's node through a package-level
 table (`requests`), by id; `StopChild` and `Children` work across nodes.
 `StartChildFrom` asks a supervisor on any node for a child one of its
 `Spec.Factories` builds from a message. A named child that runs is the
-answer, with `ErrAlreadyStarted`. `WithMonitor` and `WithLink` watch the
-child once the call has answered (D7): a child that has exited by the time
-the watch reaches it is `noproc`.
+answer, with `ErrAlreadyStarted`. Neither places a watch (D10): a caller
+monitors or links to the PID it is answered with, and a child that has
+exited by the time the watch reaches it is `noproc` (D7). A spec's `start`
+is given the `Name` the spec has when it starts (I21), so a renamed copy
+registers its new name.
 
 ## Invariants that are easy to break
 
@@ -168,7 +170,10 @@ it. The rules most easily broken:
   restart brings back only what was running (I05): `pending` is what a
   restart owes, and stays set until the start succeeds.
 - A held start is answered after every `Down` and every `StopChild` that
-  forgets a child (I10): `answerHeld` runs in both places.
+  forgets a child (I10): `answerHeld` runs in both places. A start of the
+  name of a child `StartChild` added whose old process holds it
+  (`kid.left`) is answered `ErrBusy`, never held: that process may never
+  exit, and may be the caller (I08).
 - A worker's place is free before its answer (`answer` in `workers.go`),
   which no test can check: see the map's open items.
 

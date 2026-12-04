@@ -41,7 +41,7 @@ func TestFailedRestartEndsSupervisor(t *testing.T) {
 		c := proctest.New(t, "a")
 		n := c.Node("a")
 		starts := 0
-		flaky := ChildSpec{Name: "flaky", start: func(sup *proc.Process[proto.Message]) (proc.PID, proc.Ref, error) {
+		flaky := ChildSpec{Name: "flaky", start: func(sup *proc.Process[proto.Message], _ string) (proc.PID, proc.Ref, error) {
 			starts++
 			if starts > 1 {
 				return proc.PID{}, proc.Ref{}, errors.New("cannot start")
@@ -140,11 +140,11 @@ func TestFailedRestartBringsBackTheWholeGroup(t *testing.T) {
 				n := proctest.New(t, "a").Node("a")
 				flaky := ChildFunc("flaky", crash)
 				start, starts := flaky.start, 0
-				flaky.start = func(sup *proc.Process[proto.Message]) (proc.PID, proc.Ref, error) {
+				flaky.start = func(sup *proc.Process[proto.Message], name string) (proc.PID, proc.Ref, error) {
 					if starts++; starts == 2 {
 						return proc.PID{}, proc.Ref{}, errors.New("cannot start, once")
 					}
-					return start(sup)
+					return start(sup, name)
 				}
 				if _, err := Supervise(n, Spec{Strategy: tc.strategy, MaxRestarts: 5, Children: tc.children(flaky)}); err != nil {
 					t.Fatal(err)
@@ -211,7 +211,7 @@ func TestStartChildWaitsForTheDownOfItsName(t *testing.T) {
 			// The supervisor is busy starting a child, while a StartChild of
 			// room waits behind it, and room exits.
 			gate := make(chan struct{})
-			slow := ChildSpec{start: func(sup *proc.Process[proto.Message]) (proc.PID, proc.Ref, error) {
+			slow := ChildSpec{start: func(sup *proc.Process[proto.Message], _ string) (proc.PID, proc.Ref, error) {
 				<-gate
 				a, ref, err := sup.SpawnMonitor[proto.Message](func(p *proc.Process[proto.Message]) error {
 					_, err := p.Receive()

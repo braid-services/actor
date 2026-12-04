@@ -35,6 +35,7 @@ test named was written or extended then, and fails with the edit.
 - [I18](#i18-callsonly-drops-what-is-sent): CallsOnly drops what is sent
 - [I19](#i19-workers-bound-what-runs-beside-the-actor): Workers bound what runs beside the actor
 - [I20](#i20-only-a-childs-current-monitor-reports-its-exit): Only a child's current monitor reports its exit
+- [I21](#i21-a-child-is-registered-under-the-name-its-spec-has-when-it-starts): A child is registered under the name its spec has when it starts
 
 ## I01 The strategy says which children restart
 
@@ -45,7 +46,7 @@ child after it, those `StartChild` added included.
 - **Enforced by:** `restart` (`lo`, `hi`)
 - **Guards:** TestStrategies, TestRestForOneWithAddedChildren
 - **Broken on purpose:** `OneForAll` restarted only the child:
-  TestStrategies and 12 others. `RestForOne` restarted only the child:
+  TestStrategies and 13 others. `RestForOne` restarted only the child:
   TestStrategies, TestRestForOneWithAddedChildren and 2 others.
 
 ## I02 Children start in order and stop in reverse order
@@ -65,7 +66,8 @@ child would start before those it owes.
   TestChildrenStartInOrderAndStopInReverse was written, which fails with
   each. `resume` started them from the last: TestRestartWaitsForAStuckChild,
   TestChildrenStartInOrderAndStopInReverse. `add` started a child
-  while a restart waited: TestRestartWaitsForAStuckChild.
+  while a restart waited: TestRestartWaitsForAStuckChild,
+  TestStartChildOfANameAnOldProcessHolds.
 
 ## I03 The restart policy says when a child restarts
 
@@ -147,9 +149,9 @@ supervisor that ends, for any reason, stops all its children first.
   TestSupervisorExitStopsChildren, TestSubtreeStopsBeforeItRestarts,
   TestStartAndStopAChildSupervisor
 - **Broken on purpose:** `stop` did not wait: TestChildShutdown,
-  TestDefaultShutdown, TestSubtreeStopsBeforeItRestarts and 6 others, then
+  TestDefaultShutdown, TestSubtreeStopsBeforeItRestarts and 5 others, then
   the package hung. `await` did not return once the child was gone, only at
-  its `Shutdown`: those five and 33 others, each run alone. A worker's
+  its `Shutdown`: those five and 36 others, each run alone. A worker's
   default `Shutdown` was 1s: TestDefaultShutdown, then the package hung. It
   was `Infinity`: TestDefaultShutdown. A
   child supervisor had a worker's `Shutdown`:
@@ -169,26 +171,35 @@ name, its own or, for a supervisor, its subtree's. A restart that reaches it
 waits for its exit before starting it and the children after it, while the
 supervisor goes on with its mailbox, and the supervisor's own end waits for
 it, so a supervisor started in its place meets no old process under its
-names. `Node.Wait` returns only once the process has left the registry, its
-name free (proc's I34).
+names. A `StartChild` of the name meanwhile is answered `ErrBusy`, at once,
+unless the child is a `Spec`'s that has ended for good, whose name stays
+taken: the old process may never exit, and may be the caller. `Node.Wait`
+returns, and a monitor's `Down` comes, only once the process has left the
+registry, its name free (proc's I34).
 
 - **Enforced by:** `stop` (`kid.left`), `resume`, `exited` (`leftRef`),
-  `stopAll`
+  `stopAll`, `startChild`
 - **Guards:** TestRestartWaitsForAStuckChild, TestStopAStuckChild,
   TestStuckChildInASubtree, TestAnonymousChildSupervisorOutlivesItsShutdown,
-  TestAStoppedChildStillExitingIsWaitedFor
+  TestAStoppedChildStillExitingIsWaitedFor,
+  TestStartChildOfANameAnOldProcessHolds
 - **Broken on purpose:** `resume` did not wait: TestRestartWaitsForAStuckChild,
-  TestAnonymousChildSupervisorOutlivesItsShutdown and 1 other. `stopAll`
+  TestAnonymousChildSupervisorOutlivesItsShutdown and 2 others. `stopAll`
   did not wait: TestStuckChildInASubtree,
   TestAnonymousChildSupervisorOutlivesItsShutdown,
   TestAStoppedChildStillExitingIsWaitedFor. `stop` kept no child behind:
   TestRestartWaitsForAStuckChild, TestStopAStuckChild,
   TestStuckChildInASubtree, TestAnonymousChildSupervisorOutlivesItsShutdown,
-  TestAStoppedChildStillExitingIsWaitedFor and 1 other. Nor an anonymous
+  TestAStoppedChildStillExitingIsWaitedFor and 2 others. Nor an anonymous
   supervisor: TestAnonymousChildSupervisorOutlivesItsShutdown. `forget`
   dropped a child `StopChild` had left behind before it exited, so the
   supervisor's end did not wait for it: nothing failed;
-  TestAStoppedChildStillExitingIsWaitedFor was written.
+  TestAStoppedChildStillExitingIsWaitedFor was written. A `StartChild` of
+  the name went to `add`, which refused it as a second child of the name, or
+  with its own "try again" while a restart waited: nothing failed, and
+  TestStartChildOfANameAnOldProcessHolds was written. `ErrBusy` answered
+  the name of a `Spec`'s child that had ended for good too:
+  TestStartChildOfANameAnOldProcessHolds.
 
 ## I09 A supervisor waiting for a child holds no caller for long
 
@@ -241,7 +252,7 @@ to start is never added.
   TestStopAStuckChild, TestStartChildRefusals,
   TestStartChildThatFailsStartsNothing
 - **Broken on purpose:** nothing was forgotten: TestStartAndStopChild,
-  TestGroupRestartForgetsTemporaryChildren, TestStopAStuckChild and 2
+  TestGroupRestartForgetsTemporaryChildren, TestStopAStuckChild and 3
   others. `StopChild` kept the child: TestStartAndStopChild,
   TestStartChildThatFailsStartsNothing and 1 other. A child that failed to
   start was kept: TestStartChildRefusals.
@@ -297,21 +308,21 @@ spec or a factory not built by this package.
 
 ## I15 StartChildFrom answers what the supervisor decided
 
-`StartChildFrom`'s error is the factory's refusal as the factory returned
-it, matching it with `errors.Is` across nodes, or `ErrNoFactory`.
-`WithMonitor` and `WithLink` watch the child once the supervisor has
-answered with it, and nothing for a start refused.
+`StartChildFrom` answers the PID of the child the supervisor started, or
+of the one of that name that runs, with `ErrAlreadyStarted`; or the
+factory's refusal as the factory returned it, which `errors.Is` matches
+across nodes, or `ErrNoFactory`, and no child starts. It places no watch:
+the caller watches the PID it is answered with, if it means to.
 
-- **Enforced by:** `StartChildFrom`, `control`
+- **Enforced by:** `StartChildFrom`, `startCall`, `control`
 - **Guards:** TestStartChildFrom, TestStartChildFromRefusals,
-  TestStartChildFromWithLink, TestStartChildFromOfAChildThatExitsAtOnce,
-  TestStartChildFromOfASupervisor
+  TestStartChildFromOfAChildThatExitsAtOnce, TestStartChildFromOfASupervisor
 - **Broken on purpose:** a factory's refusal was replaced by another error:
-  TestStartChildFromRefusals. `WithMonitor` monitored nothing:
+  TestStartChildFromRefusals. `startCall` answered the zero PID:
   TestStartChildFrom, TestStartChildFromOfAChildThatExitsAtOnce,
-  TestStartChildFromOfASupervisor and 1 other. `WithLink` linked nothing:
-  TestStartChildFromWithLink. A refused start was monitored:
-  TestStartChildFromRefusals.
+  TestStartChildFromOfASupervisor and 10 others, each run alone; the package
+  hung. `StartChildFrom` monitored the child from a process: TestStartChildFrom,
+  TestStartChildFromOfAChildThatExitsAtOnce, TestStartChildFromOfASupervisor.
 
 ## I16 The handler loop ends only as its handler says
 
@@ -383,6 +394,24 @@ stopped or replaced changes nothing.
   TestStaleDownIsIgnored panicked. `stop` left the child monitored: nothing
   failed, as `exited` ignores the `Down` of a monitor it no longer holds,
   so `stop`'s `Demonitor` only spares the message.
+
+## I21 A child is registered under the name its spec has when it starts
+
+A child is registered under its `ChildSpec`'s `Name` as the supervisor
+holds it at each start, not the name the spec was built with: a copy
+renamed after, a factory's of a template say, registers under its new
+name, and one renamed to "" registers nothing, whatever `proc.WithName`
+its options hold. The names I08, I10 and I14 speak of are these.
+
+- **Enforced by:** `supervisor.start`, which passes `k.spec.Name` to the
+  spec's `start`; `childOpts`, which puts it after the child's options
+- **Guards:** TestARenamedSpecRegistersItsNewName
+- **Broken on purpose:** `ChildFunc` and `ChildSupervisor` registered the
+  name they were built with: nothing failed, and
+  TestARenamedSpecRegistersItsNewName was written. `ChildSupervisor`
+  alone: TestARenamedSpecRegistersItsNewName. `childOpts` put the child's
+  options last, so a `proc.WithName` among them won: nothing failed, and
+  TestARenamedSpecRegistersItsNewName was extended.
 
 ## What this map leaves open
 

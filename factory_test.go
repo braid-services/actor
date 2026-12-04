@@ -76,17 +76,20 @@ func downOf(t *testing.T, ch <-chan proc.Msg[proto.Message], ref proc.Ref, pid p
 }
 
 // A process on another node asks a supervisor for a child by a factory's
-// name, and monitors the child once it has started: the child is the
-// supervisor's, and the caller hears of its exit.
+// name, and monitors the PID it is answered with: the child is the
+// supervisor's, and the caller hears of its exit. StartChildFrom itself
+// watches nothing.
 // Guards I15.
 func TestStartChildFrom(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, sup, p, got := placing(t)
 		b := c.Node("b")
-		pid, ref, err := actor.StartChildFrom(t.Context(), p, sup, "worker", &testpb.Reserve{Id: "w1"}, actor.WithMonitor())
-		if err != nil || pid != pidOf(t, b, "w1") || ref.Node != "a" {
-			t.Fatalf("%v, %v, %v", pid, ref, err)
+		pid, err := actor.StartChildFrom(t.Context(), p, sup, "worker", &testpb.Reserve{Id: "w1"})
+		if err != nil || pid != pidOf(t, b, "w1") {
+			t.Fatalf("%v, %v", pid, err)
 		}
+		ref := p.Monitor(pid)
+		synctest.Wait() // the monitor reaches b
 		if kids, err := actor.Children(t.Context(), p, sup); err != nil || len(kids) != 1 || kids[0].PID != pid || kids[0].Restart != actor.Temporary {
 			t.Fatalf("children %+v, %v", kids, err)
 		}
@@ -99,10 +102,10 @@ func TestStartChildFrom(t *testing.T) {
 		send(t, b, "w1", -1)
 		downOf(t, got, ref, pid, "crash")
 
-		// Without WithMonitor, nothing is monitored.
-		pid, ref, err = actor.StartChildFrom(t.Context(), p, sup, "worker", &testpb.Reserve{Id: "w2"})
-		if err != nil || ref != (proc.Ref{}) {
-			t.Fatalf("%v, %v, %v", pid, ref, err)
+		// Unmonitored, its exit sends nothing.
+		pid, err = actor.StartChildFrom(t.Context(), p, sup, "worker", &testpb.Reserve{Id: "w2"})
+		if err != nil {
+			t.Fatalf("%v, %v", pid, err)
 		}
 		send(t, b, "w2", -1)
 		synctest.Wait()
@@ -112,17 +115,18 @@ func TestStartChildFrom(t *testing.T) {
 	})
 }
 
-// A child that exits at once has started: StartChildFrom returns it, and the
-// monitor's Down comes, with noproc when the child had exited before the
-// monitor reached it (D7), as it all but always has.
+// A child that exits at once has started: StartChildFrom returns it, and a
+// monitor of it gets its Down, with noproc when the child had exited before
+// the monitor reached it (D7), as it all but always has.
 // Guards I15.
 func TestStartChildFromOfAChildThatExitsAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		_, sup, p, got := placing(t)
-		pid, ref, err := actor.StartChildFrom(t.Context(), p, sup, "early", &testpb.Reserve{}, actor.WithMonitor())
+		pid, err := actor.StartChildFrom(t.Context(), p, sup, "early", &testpb.Reserve{})
 		if err != nil {
 			t.Fatal(err)
 		}
+		ref := p.Monitor(pid)
 		if m := within(t, got); m.Down == nil || m.Down.Ref != ref || m.Down.PID != pid || m.Down.Reason != proc.ReasonNoProc && m.Down.Reason != "bad codec" {
 			t.Fatalf("got %+v, want the Down of %v", m.Down, pid)
 		}
@@ -131,11 +135,11 @@ func TestStartChildFromOfAChildThatExitsAtOnce(t *testing.T) {
 
 // What a factory refuses with is StartChildFrom's error, as the factory
 // returned it; so is the lack of a factory of the name, or an argument it
-// does not take. None leaves a monitor behind.
+// does not take. None starts a child.
 // Guards I15.
 func TestStartChildFromRefusals(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, sup, p, got := placing(t)
+		c, sup, p, _ := placing(t)
 		for _, tc := range []struct {
 			factory string
 			arg     proto.Message
@@ -146,19 +150,13 @@ func TestStartChildFromRefusals(t *testing.T) {
 			{"worker", &testpb.Ping{}, nil},
 			{"worker", nil, nil},
 		} {
-			_, ref, err := actor.StartChildFrom(t.Context(), p, sup, tc.factory, tc.arg, actor.WithMonitor())
-			if err == nil || tc.want != nil && !errors.Is(err, tc.want) || ref != (proc.Ref{}) {
-				t.Fatalf("%s(%v): %v, %v", tc.factory, tc.arg, ref, err)
+			pid, err := actor.StartChildFrom(t.Context(), p, sup, tc.factory, tc.arg)
+			if err == nil || tc.want != nil && !errors.Is(err, tc.want) || pid != (proc.PID{}) {
+				t.Fatalf("%s(%v): %v, %v", tc.factory, tc.arg, pid, err)
 			}
 		}
-		if _, _, err := actor.StartChildFrom(t.Context(), p, sup, "worker", &testpb.Reserve{Id: "x"}, actor.WithMonitor(), actor.WithLink()); err == nil {
-			t.Fatal("a monitor and a link")
-		}
-		if _, _, err := actor.StartChildFrom(t.Context(), c.Node("a"), sup, "worker", &testpb.Reserve{Id: "x"}, actor.WithMonitor()); err == nil {
-			t.Fatal("a node monitors")
-		}
 		// No argument is refused before the call.
-		if _, _, err := actor.StartChildFrom(t.Context(), p, sup, "worker", nil); err == nil {
+		if _, err := actor.StartChildFrom(t.Context(), p, sup, "worker", nil); err == nil {
 			t.Fatal("no argument")
 		} else if _, remote := errors.AsType[*proc.RemoteError](err); remote {
 			t.Fatalf("no argument refused by the supervisor: %v", err)
@@ -171,63 +169,38 @@ func TestStartChildFromRefusals(t *testing.T) {
 		if kids, err := actor.Children(t.Context(), p, sup); err != nil || len(kids) != 0 {
 			t.Fatalf("children %+v, %v", kids, err)
 		}
-		synctest.Wait()
-		if len(got) != 0 {
-			t.Fatalf("a Down of a refused start: %+v", <-got)
-		}
 	})
 }
 
 // A named child that runs is not started again: its PID comes back with
-// ErrAlreadyStarted, monitored, so a caller whose first answer was lost
-// finds it again.
+// ErrAlreadyStarted, so a caller whose first answer was lost finds it
+// again.
 // Guards I10.
 func TestStartChildFromOfARunningName(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c, sup, p, got := placing(t)
-		first, _, err := actor.StartChildFrom(t.Context(), p, sup, "worker", &testpb.Reserve{Id: "w"})
-		if err != nil {
-			t.Fatal(err)
+		c, sup, p, _ := placing(t)
+		first, err := actor.StartChildFrom(t.Context(), p, sup, "worker", &testpb.Reserve{Id: "w"})
+		if err != nil || first != pidOf(t, c.Node("b"), "w") {
+			t.Fatalf("%v, %v", first, err)
 		}
-		pid, ref, err := actor.StartChildFrom(t.Context(), p, sup, "worker", &testpb.Reserve{Id: "w"}, actor.WithMonitor())
-		if !errors.Is(err, actor.ErrAlreadyStarted) || pid != first || ref == (proc.Ref{}) {
-			t.Fatalf("%v, %v, %v", pid, ref, err)
-		}
-		synctest.Wait() // the monitor reaches b
-		send(t, c.Node("b"), "w", 0)
-		downOf(t, got, ref, first, proc.ReasonNormal)
-	})
-}
-
-// WithLink links the caller to the child: its exit ends the caller, or
-// reaches it as an Exited if it traps exits.
-// Guards I15.
-func TestStartChildFromWithLink(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		c, sup, p, got := placing(t)
-		p.SetTrapExit(true)
-		pid, _, err := actor.StartChildFrom(t.Context(), p, sup, "worker", &testpb.Reserve{Id: "w"}, actor.WithLink())
-		if err != nil {
-			t.Fatal(err)
-		}
-		synctest.Wait() // the link reaches b
-		send(t, c.Node("b"), "w", -1)
-		if m := within(t, got); m.Exited == nil || m.Exited.PID != pid || m.Exited.Reason != "crash" {
-			t.Fatalf("%+v", m)
+		pid, err := actor.StartChildFrom(t.Context(), p, sup, "worker", &testpb.Reserve{Id: "w"})
+		if !errors.Is(err, actor.ErrAlreadyStarted) || pid != first {
+			t.Fatalf("%v, %v", pid, err)
 		}
 	})
 }
 
-// A factory can build a supervisor, which gets the monitor as a worker
-// does.
+// A factory can build a supervisor, whose PID is answered as a worker's is.
 // Guards I15.
 func TestStartChildFromOfASupervisor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, sup, p, got := placing(t)
-		pid, ref, err := actor.StartChildFrom(t.Context(), p, sup, "tree", &testpb.Reserve{Id: "t"}, actor.WithMonitor())
+		pid, err := actor.StartChildFrom(t.Context(), p, sup, "tree", &testpb.Reserve{Id: "t"})
 		if err != nil {
 			t.Fatal(err)
 		}
+		ref := p.Monitor(pid)
+		synctest.Wait() // the monitor reaches b
 		if kids, err := actor.Children(t.Context(), p, pid); err != nil || len(kids) != 1 {
 			t.Fatalf("%+v, %v", kids, err)
 		}

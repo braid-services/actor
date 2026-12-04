@@ -12,13 +12,15 @@ deleted; git keeps it.
 
 ## Status
 
-Phases 0 to 2 are done (2026-12-05): bootstrap, import, and the safety net.
-`docs/INVARIANTS.md` maps 20 promises, each broken on purpose with the
-tests that failed; both mutation passes leave no survivor but one log
-record, marked equivalent; coverage is 100% and CI fails below it; the
-nightly job runs the stress suite. proc closed the window in `Node.Wait`
-the supervisor had polled past (its I34). What is left is Phase 3's audit,
-Phase 4's documentation, and the release after proc's.
+Phases 0 to 3 are done (2026-12-05): bootstrap, import, the safety net,
+and the audit. `docs/INVARIANTS.md` maps 21 promises, each broken on
+purpose with the tests that failed; both mutation passes leave no survivor
+but one log record, marked equivalent; coverage is 100% and CI fails below
+it; the nightly job runs the stress suite. proc closed the window in
+`Node.Wait` the supervisor had polled past (its I34). `StartChildFrom` lost
+its watch options (D10), and three bugs carried over from grpcproc are
+fixed. What is left is Phase 4's documentation, and the release after
+proc's.
 
 ## Decisions
 
@@ -30,7 +32,8 @@ Phase 4's documentation, and the release after proc's.
 | D4 | Dependencies: the standard library, braid.services/proc and protobuf | Until proc's v0.1.0, `go.mod` requires a commit of proc's `main`. What actor needs of proc is changed in proc, before its tag, not worked around here |
 | D5 | Names on the wire say `braid`, names seen from Go say `actor`, as in proc | Proto package `braid.actor.v1` at `proto/braid/actor/v1/actor.proto`, Go package `braid.services/actor/proto/braid/actor/v1` (`actorv1`); the tests' messages `braid.actor.test.v1`; error prefixes `actor: ` |
 | D6 | `braid/proc/v1/proc.proto`, which `actor.proto` imports for `PID`, is a copy under `third_party/` of the one in the proc that `go.mod` requires | buf's workspace holds `proto`, `internal` (the tests' messages) and `third_party`, and generates the first two. CI fails when the copy and the required proc's differ |
-| D7 | A remote start and watch follows proc's D19: `StartChildFrom` with `WithMonitor` or `WithLink` calls the supervisor, then monitors or links to the PID it answers | A child that exits between its start and the watch is `Down{noproc}`, or an exit signal with `noproc`; the supervisor no longer places a caller's watch on the child it answers with. A supervisor still watches its own children from before they run (`SpawnMonitor`), on their node |
+| D7 | A remote start and watch follows proc's D19: the caller watches the PID the supervisor answers with, once it has answered | A child that exits between its start and the watch is `Down{noproc}`, or an exit signal with `noproc`; the supervisor places no caller's watch on the child it answers with. A supervisor still watches its own children from before they run (`SpawnMonitor`), on their node |
+| D10 | `StartChildFrom` places no watch: `StartOption`, `WithMonitor` and `WithLink` go, and it returns `(proc.PID, error)` | Since D7 the options did what `p.Monitor(pid)` or `p.Link(pid)` after the call does, at the same moment; they cost an option type, a check that `from` is a process, and an error for both at once. `CHANGES.md` says how to move |
 | D8 | Verification as in proc: an invariant map, mutation testing in proc's two passes, 100% coverage, the nightly stress run | No formal model unless the audit finds a protocol worth one |
 | D9 | The first tag is v0.1.0, after proc's v0.1.0, and requires it | Never tag a version not meant to exist, as the proxy keeps it |
 
@@ -135,6 +138,28 @@ write in a few lines over proc, or that it would get wrong. Each kept one has
 its reason in `docs/DESIGN.md`, and each removed one a line in `CHANGES.md`
 saying how to move. What actor needs and proc lacks is fixed in proc before
 proc's v0.1.0 (D4).
+
+1. Audit each exported identifier against that bar; record what goes in
+   the decisions, and why each kept one stays in `docs/DESIGN.md`.
+2. Remove what fails it: `StartOption`, `WithMonitor` and `WithLink` (D10).
+3. Fix what the audit finds wrong, each with a test and a section of the
+   map when it is a promise: a `ChildSpec` renamed after it is built
+   registered under its old name, and a `proc.WithName` among a child's
+   options replaced its name (I21); a start of a name an old process held
+   past its `Shutdown` was refused as a second child of the name, and is
+   answered `ErrBusy` (I08).
+4. `CHANGES.md` for v0.1.0: how to move from floatdrop/grpcproc v0.17.0,
+   and what was fixed.
+
+Done when: every exported identifier is kept for a reason `docs/DESIGN.md`
+gives, or gone with a line in `CHANGES.md`, and the gate, coverage, both
+mutation passes and the map are as Phase 2 left them.
+
+Done (2026-12-05). Of the exported identifiers only `StartOption`,
+`WithMonitor` and `WithLink` failed the bar. The map gained I21, and I08
+and I15 changed; 72 breaks were run against the final tree, with the same
+two that fail nothing. go-mutesting's 257 mutants and gremlins' 117
+leave no survivor but the log record.
 
 ## Phase 4: documentation
 

@@ -1,0 +1,279 @@
+# actor: design
+
+`braid.services/actor` runs handlers as braid.services/proc processes: a
+handler loop in the style of `gen_server`, supervisors that start children
+and restart what fails, and workers that answer calls while the actor goes
+on. It uses only proc's public API: an actor, a supervisor and a worker are
+each a proc process, and an application that wants another shape writes it
+over proc as this package does.
+
+This is why each part is as it is, and what was left out.
+[`INVARIANTS.md`](INVARIANTS.md) lists what the package promises, a section
+each (`I01`, `I02`, ...), with where the code keeps it and the tests that
+fail when it breaks; this document cites those IDs. `CLAUDE.md` has the
+working detail for a change, and [`CHANGES.md`](../CHANGES.md) what changed,
+release by release.
+
+## Contents
+
+- [Principles](#principles)
+- [The handler loop](#the-handler-loop)
+- [Supervisors](#supervisors): [strategies and restarts](#strategies-and-restarts),
+  [stopping](#stopping), [names wait](#a-goroutine-cannot-be-killed-so-names-wait),
+  [a busy supervisor](#a-supervisor-that-waits-answers-errbusy),
+  [significant children](#significant-children)
+- [Children from anywhere](#children-from-anywhere)
+- [Workers](#workers)
+- [What was left out](#what-was-left-out)
+- [Open work](#open-work)
+
+## Principles
+
+- **Only proc's public API.** What actor needs that proc lacks is added to
+  proc, as `Node.Wait`'s exactness was (proc's I34): the supervisor starts a
+  child's name again once `Wait` returns, or once the `Down` of a process it
+  left behind comes, with no window of its own to poll past.
+- **Each exported identifier earns its place**: it does what an application
+  cannot write in a few lines over proc, or would get wrong. What is a few
+  lines over proc is left to the application: see [What was left
+  out](#what-was-left-out).
+- **OTP's shapes where they fit.** The loop is `gen_server`'s, the
+  strategies, restart policies, intensity and auto-shutdown are
+  `supervisor`'s, with the names OTP gives them, so what is known of OTP
+  carries over. Where Go differs, the difference is named: a goroutine
+  cannot be killed (I08), and a spec holds Go functions, which no message
+  carries (I12).
+
+## The handler loop
+
+`Run(h)` turns a `Handler[M]` into a process function, for `Node.Spawn`,
+`Process.Spawn` or `Process.SpawnMonitor`. A handler is a struct holding its
+dependencies, built by a constructor, so it fits a DI container; the loop is
+the package's, not the application's, because what it does at the edges is
+easy to get wrong (I16):
+
+- an error from `HandleMessage` ends the actor with it, while one from
+  `HandleCall` is the reply and the actor goes on: a caller's bad request
+  must not end the process that answers everyone;
+- `ErrStop` ends it normally, and from `HandleCall` replies first, so the
+  caller that asked it to stop hears back;
+- `ErrNoReply` leaves the call open, for `m.Reply` from any goroutine, or
+  for `Workers.ReplyLater`;
+- `Terminate` runs however the actor ends, a panic (which then goes on, for
+  proc to report) and `runtime.Goexit` included, with the exit an `Exit`
+  asked for as its error when one did; but not after `Init` fails, as
+  nothing was set up.
+
+The optional interfaces, `CallHandler`, `DownHandler`, `ExitedHandler`,
+`Initializer` and `Terminator`, are found once, by type assertion, so a
+handler implements what it needs and nothing else. Without `HandleCall` a
+call is answered with an error rather than left to time out; Downs and
+Exiteds a handler does not take are dropped.
+
+An `Exited` from the actor's parent ends it with the parent's reason even
+when it traps exits (I17), as it ends a `gen_server`: a child spawned with
+`proc.LinkParent` ends with its parent at the next message its loop takes,
+whatever its handler does with exits. A goroutine cannot be killed, so one
+stuck in a handler runs on until the handler returns.
+
+`CallsOnly` is the `HandleMessage` of an actor that only answers calls: a
+message sent without a call is logged at Warn and dropped, and the actor
+goes on (I18), as `gen_server`'s default `handle_info` does, so a stray
+sender cannot crash it. Without it, such an actor writes a `HandleMessage`
+that either drops silently or ends the actor. `Run` panics for a handler
+that embeds `CallsOnly` but has no `HandleCall`, which is what passing a
+value whose `HandleCall` has a pointer receiver gives: the actor would
+otherwise answer every call with an error.
+
+## Supervisors
+
+`Supervise(n, Spec)` starts a supervisor process and its children, in order,
+and returns once they have all started, or with the first error after
+stopping those started. A supervisor is the part of OTP an application gets
+wrong most easily over bare processes: in what order to stop and start, how
+often to give up, and when an old process is gone. A child supervisor is a
+child like any other (`ChildSupervisor`), so a tree is built by nesting
+`Spec`s.
+
+`Spec` is plain data and `ChildSpec` is built by `Child`, `ChildFunc` or
+`ChildSupervisor`, which hold what starts the child: Go functions, so a spec
+is checked whole before anything starts (I14) rather than failing half-way
+through a tree. `Child` builds a fresh handler for each start (I16): a
+restart begins from a clean state, which is the point of restarting, and
+reusing one handler across starts is the mistake it rules out. `ChildFunc`
+runs a plain process function, for a child that is not a handler loop;
+`Child` is `ChildFunc` over `Run`. `ChildSpec`'s fields are exported so a
+spec can be read and changed, and the `With` methods return a changed copy,
+so a list of children is one literal. A child is registered under the `Name`
+its spec has when it starts (I21), so a copy renamed after it was built, a
+factory's of a template say, registers its new name, and a `proc.WithName`
+among its options does not replace it.
+
+### Strategies and restarts
+
+`OneForOne`, `OneForAll` and `RestForOne` say which children a child's exit
+restarts (I01), and `Permanent`, `Transient` and `Temporary` whether it does
+(I03), as in OTP. Children start in order and stop in reverse order, at a
+restart as at the end (I02), so a child may rely on those before it: they
+started first and stop last. A group restart brings back what was running
+and nothing more (I05): a transient child that had ended normally stays
+ended, and a temporary one is stopped for good.
+
+`MaxRestarts` within `Within`, 3 in 5s by default, bound how often a
+supervisor restarts before it gives up and ends with `ReasonMaxRestarts`
+(I04). The reason is abnormal, so the supervisor above restarts this one,
+and failure escalates up the tree until a level that can recover, or the
+top, which ends. A restart that fails to start a child counts as another, so
+one that keeps failing ends the supervisor rather than spinning.
+
+A child is spawned monitored and linked to its supervisor, before it runs
+(I06), with `SpawnMonitor` and `proc.LinkParent`: its exit is seen with its
+own reason however soon it comes, and it is told to exit when a supervisor
+ends without stopping it. The link goes one way. A supervisor does not trap
+exits, so linking it to its children (`proc.LinkChild`) would end it
+whenever one did; it learns of a child's exit from the monitor instead. A
+`Down` is a child's exit only when it is of the monitor held for the child's
+current process (I20).
+
+### Stopping
+
+Stopping a child is `Demonitor`, `Exit` with reason `shutdown`, and a wait
+for it with `Node.Wait`, up to its `Shutdown` (I07): 5s for a worker by
+default, and `Infinity` for a child supervisor, which needs the time to stop
+its own children in order. A supervisor that ends, for any reason, stops its
+children first: its `run` defers `stopAll`. `Node.Wait` rather than the
+mailbox, because the wait also runs after the supervisor itself was told to
+exit, when `Receive` no longer waits.
+
+### A goroutine cannot be killed, so names wait
+
+proc cannot kill a goroutine: a child that ignores its `Exit` runs on past
+its `Shutdown`, and holds its name until it returns. OTP's supervisor kills
+such a child; here it is reported and left behind, monitored (`kid.left`),
+and nothing starts under a name it holds (I08). A restart that reaches it
+waits for its exit before starting it and the children after it, and the
+supervisor goes on with its mailbox meanwhile; the supervisor's own end
+waits for it, so a supervisor started in its place meets no old process
+under its names. A `StartChild` of the name meanwhile is answered `ErrBusy`,
+to make again, unless the child is a `Spec`'s that has ended for good, whose
+name stays taken: held until the old process exits, the call would wait on a
+goroutine that may never return, and that may be the caller. So is a
+`StartChild` while a restart waits, as the child would start before those
+the restart owes a start. A child supervisor holds its subtree's names, so
+one left behind is kept even when anonymous.
+
+Waiting needs proc to be exact: once `Node.Wait` returns, or a monitor's
+`Down` of the process comes, the process has left the registry and its name
+is free (proc's I34, which proc promises for this), so a restart spawns
+under the name at once, with nothing to poll. A child's name is the one its
+spec gives, whatever `proc.WithName` its options hold, which proc's
+`WithName` lets the supervisor decide: the last applies, and an empty one
+registers nothing.
+
+### A supervisor that waits answers ErrBusy
+
+While a supervisor waits for a child to exit it is not in `Receive`, and a
+child told to exit may be calling it, from a `Terminate` say: the child
+waits for the answer, the supervisor for the child. Every supervisor above
+waits for this one in turn. So while it waits, the supervisor takes what is
+queued, to handle after the wait, and once the wait has lasted `busyAfter`
+(100ms), and not before, answers the calls among it with `ErrBusy` (I09). A
+quick stop answers every call; a slow one frees its callers, which may try
+again. A process that calls `StartChild`, `StopChild` or `Children` passes
+`p.Context()`, which ends when it is told to exit, so a supervisor that is
+stopping it does not wait on a call it cannot give up.
+
+### Significant children
+
+`AutoShutdown` and `ChildSpec.Significant` are OTP's: a supervisor whose
+work is done when some of its children are ends itself, with reason
+`shutdown`, when any or all of its significant children end for good (I13).
+A child a restart owes a start still counts, and one `StopChild` stopped
+ends nothing: stopping a child by hand is not its work being done. A
+permanent child cannot be significant, as it never ends for good.
+
+## Children from anywhere
+
+`StartChild` adds a child to a running supervisor, after its others: the
+supervisor's like them, but forgotten once it ends for good (I11). Anonymous
+children, with an empty name, are how a supervisor keeps a pool, each
+started as it is needed. A spec holds Go functions, which no message
+carries, so `StartChild` hands it over in memory, through a package-level
+table by id, and the supervisor refuses a caller of another node (I12),
+whose id would name another spec, or none.
+
+A `StartChild` of a name whose child runs starts nothing and answers that
+child's PID with `ErrAlreadyStarted`: "start it unless it runs" is one call,
+and the race between asking and starting is decided in the supervisor's
+mailbox, not the caller's. One whose child has exited, and whose exit the
+supervisor has yet to handle, is held until it has (I10): answered then, the
+caller would get a child known to be gone. It gets the child restarted, or a
+fresh start of its spec.
+
+`StopChild` stops a running child and makes the supervisor forget it: it is
+not restarted, and a significant one ends nothing. `Children` reports, a
+`ChildInfo` each, what the supervisor knows when it answers, out of date as
+soon as it is taken, which is why `StartChild`, not `Children`, is how to
+start a named child unless it runs. Both work across nodes: they carry a PID
+and data.
+
+`StartChildFrom` is `StartChild` for a caller that cannot hand over a spec:
+it names one of the supervisor's `Spec.Factories`, and sends an argument, a
+message, that the factory turns into a spec on the supervisor's node, with
+that node's Go functions and dependencies. `ChildFactory` builds a factory
+from a function of the argument's type, which it unpacks, so a factory is
+typed and a wrong argument is refused before it runs; `ErrNoFactory` answers
+a name the supervisor has no factory of. Factories are part of the `Spec`,
+so what a supervisor can be asked to start is declared where what it starts
+is, and a restarted supervisor has them still. A factory's refusal is the
+caller's error as the factory returned it (I15): admission goes in the
+factory, with an error per reason a caller tells apart, a room that is full,
+say.
+
+`StartChildFrom` returns the child's PID and places no watch: the caller
+watches it, `p.Monitor(pid)` or `p.Link(pid)`, once the call has answered,
+and a child that has exited by then is `Down{noproc}`, or an exit signal
+with `noproc`. A watch placed with the start, with no gap, would need a
+call's answer to carry a watch, which proc dropped: it cost a field each way
+on the wire and a watch state on every open call. The supervisor has no such
+gap: it watches the child from before it runs, and restarts it as its spec
+says. An option that only moved the caller's line into the package did not
+earn its place.
+
+## Workers
+
+`Workers.ReplyLater` answers a call from a worker process linked to the
+actor, while the actor goes on with its mailbox: a slow answer holds up
+neither the actor nor the messages behind it. At most n run at once, as
+`NewWorkers(n)` sets, across every `Label` of one `Workers`, and past that
+the call is answered `ErrWorkersBusy` at once (I19): waiting for a place
+would hold up the actor, and deadlock it when a worker calls it back. The
+error says the call was never handled, so making it again cannot run it
+twice.
+
+Workers are processes, not goroutines: linked to the actor, so they are told
+to exit with it, and a function that watches its context ends then; seen by
+the Inspector and by metrics under their label; and their panics are proc's
+to report, after the call is answered "panic: …". A worker's place is free
+before its answer goes, so a caller that has the answer finds the place
+free. `Label` is for metrics and the Inspector: answers of different kinds,
+a tool's name say, are told apart by their label while sharing one bound.
+
+## What was left out
+
+- **Watch options on `StartChildFrom`**: see [Children from
+  anywhere](#children-from-anywhere).
+- **The rest of floatdrop/grpcproc's `actor` directory**: its examples, the
+  Inspector's view of a supervisor and the protoc plugin are applications of
+  the package, or tools over proc, and live with them.
+- **Killing a child.** OTP's `brutal_kill` has no Go counterpart: a child
+  that ignores its `Exit` is waited for, and its name with it (I08).
+- **`gen_statem` and `gen_event`.** A state machine is a handler whose
+  struct holds its state; an event manager is a process that sends to its
+  subscribers. Both are a few lines over `Run` and proc.
+
+## Open work
+
+- A worker's place is freed before its answer by the order of two lines in
+  `answer`, which no test can check (INVARIANTS.md, What this map leaves
+  open).

@@ -466,6 +466,41 @@ func TestSpecValidation(t *testing.T) {
 	})
 }
 
+// A ChildSpec's Name is read when the child starts: a copy renamed after it
+// was built, a factory's of a template say, is registered under its new
+// name, at a restart too, and one renamed to "" registers nothing. So does
+// a child whose options hold a proc.WithName of another name.
+// Guards I21.
+func TestARenamedSpecRegistersItsNewName(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := proctest.New(t, "a").Node("a")
+		w, s := actor.ChildFunc("w", worker), actor.ChildSupervisor("s", actor.Spec{})
+		renamed, anon, inner := w, w, s
+		renamed.Name, anon.Name, inner.Name = "renamed", "", "inner"
+		sup, err := actor.Supervise(n, actor.Spec{Children: []actor.ChildSpec{renamed, anon, inner,
+			actor.ChildFunc("own", worker, proc.WithName("other")),
+			actor.ChildFunc("", worker, proc.WithName("hidden")),
+			actor.ChildSupervisor("tree", actor.Spec{}, proc.WithName("forest")),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = pidOf(t, n, "own")
+		_ = pidOf(t, n, "tree")
+		for _, name := range []string{"w", "s", "other", "hidden", "forest"} {
+			if pid, ok := n.Whereis(name); ok {
+				t.Errorf("%s is registered, as %v", name, pid)
+			}
+		}
+		kids, err := actor.Children(t.Context(), n, sup)
+		if err != nil || len(kids) != 6 || kids[0].PID != pidOf(t, n, "renamed") || kids[1].Name != "" || kids[2].PID != pidOf(t, n, "inner") {
+			t.Fatalf("%+v, %v", kids, err)
+		}
+		send(t, n, "renamed", -1)
+		restarted(t, n, "renamed", kids[0].PID)
+	})
+}
+
 // Guards I16.
 func TestChildHandlerIsFreshOnRestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

@@ -497,7 +497,7 @@ func TestRestartWaitsForAStuckChild(t *testing.T) {
 		if err != nil || len(kids) != 3 || kids[2].Name != "added" || slices.ContainsFunc(kids, func(k actor.ChildInfo) bool { return !k.Restarting || !k.PID.IsZero() }) {
 			t.Fatalf("children while the restart waits: %+v, %v", kids, err)
 		}
-		if _, err := actor.StartChild(t.Context(), n, sup, actor.ChildFunc("", worker)); err == nil || !strings.Contains(err.Error(), "restart is waiting") {
+		if _, err := actor.StartChild(t.Context(), n, sup, actor.ChildFunc("", worker)); !errors.Is(err, actor.ErrBusy) {
 			t.Fatalf("StartChild while a restart waits: %v", err)
 		}
 		restarted(t, n, "stuck", stuck)
@@ -633,6 +633,77 @@ func TestAStoppedChildStillExitingIsWaitedFor(t *testing.T) {
 		}
 		if got := strings.Count(logs.String(), "did not exit in time"); got != 1 {
 			t.Fatalf("reported late %d times:\n%s", got, logs)
+		}
+	})
+}
+
+// A start of a name an old process holds past its Shutdown is answered
+// ErrBusy at once, after StopChild or while a restart waits for it, and
+// succeeds once that process has exited. The old process may be the caller:
+// one that starts its own name on its way out is answered, and exits. A
+// Spec's temporary child a group restart left so is not coming back: a
+// start of its name is refused at once, as a second child of the name.
+// Guards I08.
+func TestStartChildOfANameAnOldProcessHolds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := proctest.New(t, "a").Node("a")
+		sup, err := actor.Supervise(n, actor.Spec{Strategy: actor.OneForAll, Shutdown: 20 * time.Millisecond, Children: []actor.ChildSpec{
+			actor.ChildFunc("crasher", worker),
+			actor.ChildFunc("stuck", draining(150*time.Millisecond)),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		own := make(chan error, 1)
+		pid, err := actor.StartChild(t.Context(), n, sup, actor.ChildFunc("w", func(p *P) error {
+			<-p.Context().Done()
+			time.Sleep(30 * time.Millisecond)
+			_, err := actor.StartChild(context.Background(), p, p.Parent(), actor.ChildFunc("w", worker))
+			own <- err
+			time.Sleep(120 * time.Millisecond)
+			return errors.New("drained")
+		}).WithShutdown(20*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := actor.StopChild(t.Context(), n, sup, pid); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		if _, err := actor.StartChild(t.Context(), n, sup, actor.ChildFunc("w", worker)); !errors.Is(err, actor.ErrBusy) || time.Since(start) != 0 {
+			t.Fatalf("after %v: %v", time.Since(start), err)
+		}
+		if err := within(t, own); !errors.Is(err, actor.ErrBusy) {
+			t.Fatalf("its own name: %v", err)
+		}
+		if _, err := n.Wait(t.Context(), pid); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait() // the supervisor handles its Down
+		if again, err := actor.StartChild(t.Context(), n, sup, actor.ChildFunc("w", worker)); err != nil || again == pid {
+			t.Fatalf("%v, %v", again, err)
+		}
+
+		stuck := pidOf(t, n, "stuck")
+		send(t, n, "crasher", -1) // the restart leaves stuck behind at 20ms, and waits for it
+		synctest.Wait()
+		if _, err := actor.StartChild(t.Context(), n, sup, actor.ChildFunc("stuck", worker)); !errors.Is(err, actor.ErrBusy) {
+			t.Fatalf("while a restart waits: %v", err)
+		}
+		restarted(t, n, "stuck", stuck)
+
+		sup, err = actor.Supervise(n, actor.Spec{Strategy: actor.OneForAll, Shutdown: 20 * time.Millisecond, Children: []actor.ChildSpec{
+			actor.ChildFunc("crasher2", worker),
+			actor.ChildFunc("tmp", draining(150*time.Millisecond)).WithRestart(actor.Temporary),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		crasher2 := pidOf(t, n, "crasher2")
+		send(t, n, "crasher2", -1) // the restart leaves tmp behind at 20ms, for good
+		restarted(t, n, "crasher2", crasher2)
+		if _, err := actor.StartChild(t.Context(), n, sup, actor.ChildFunc("tmp", worker)); err == nil || errors.Is(err, actor.ErrBusy) || !strings.Contains(err.Error(), "two children") {
+			t.Fatalf("a Spec's temporary child left behind: %v", err)
 		}
 	})
 }

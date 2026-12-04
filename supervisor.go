@@ -117,8 +117,8 @@ type ChildSpec struct {
 	// permanent child cannot be significant, nor can the child of a
 	// supervisor whose AutoShutdown is NoAutoShutdown.
 	Significant bool
-	// start spawns the child from sup.
-	start      func(sup *proc.Process[proto.Message]) (proc.PID, proc.Ref, error)
+	// start spawns the child from sup, registered as name unless it is empty.
+	start      func(sup *proc.Process[proto.Message], name string) (proc.PID, proc.Ref, error)
 	supervisor bool
 }
 
@@ -141,10 +141,11 @@ func (c ChildSpec) WithSignificant(significant bool) ChildSpec {
 	return c
 }
 
-// ChildFunc is a child that runs fn, registered as name unless name is
-// empty. opts are for the child; proc.LinkChild is not one of them.
+// ChildFunc is a child that runs fn, registered under its Name, name unless
+// changed, when that is not empty. opts are for the child: a proc.WithName
+// among them is overridden, and proc.LinkChild is not one of them.
 func ChildFunc[M proto.Message](name string, fn func(*proc.Process[M]) error, opts ...proc.SpawnOption) ChildSpec {
-	return ChildSpec{Name: name, start: func(sup *proc.Process[proto.Message]) (proc.PID, proc.Ref, error) {
+	return ChildSpec{Name: name, start: func(sup *proc.Process[proto.Message], name string) (proc.PID, proc.Ref, error) {
 		a, ref, err := sup.SpawnMonitor[M](fn, childOpts(name, opts)...)
 		return a.PID(), ref, err
 	}}
@@ -154,14 +155,18 @@ func ChildFunc[M proto.Message](name string, fn func(*proc.Process[M]) error, op
 // start so a restart begins from a clean state:
 //
 //	actor.Child("orders", func() *Orders { return &Orders{repo: repo} })
+//
+// name and opts are as for ChildFunc.
 func Child[M proto.Message, H Handler[M]](name string, newHandler func() H, opts ...proc.SpawnOption) ChildSpec {
 	return ChildFunc(name, func(p *proc.Process[M]) error { return Run[M](newHandler())(p) }, opts...)
 }
 
 // ChildSupervisor is a child that is itself a supervisor. Its Shutdown is
-// Infinity unless set: stopping it waits for its whole subtree.
+// Infinity unless set: stopping it waits for its whole subtree. opts are
+// for the child supervisor, as Supervise's are, but for a proc.WithName,
+// which its Name overrides, and proc.LinkChild, which is not one of them.
 func ChildSupervisor(name string, spec Spec, opts ...proc.SpawnOption) ChildSpec {
-	return ChildSpec{Name: name, supervisor: true, start: func(sup *proc.Process[proto.Message]) (proc.PID, proc.Ref, error) {
+	return ChildSpec{Name: name, supervisor: true, start: func(sup *proc.Process[proto.Message], name string) (proc.PID, proc.Ref, error) {
 		return startSupervisor(spec, childOpts(name, opts), func(fn func(*proc.Process[proto.Message]) error, o []proc.SpawnOption) (proc.PID, proc.Ref, error) {
 			a, ref, err := sup.SpawnMonitor[proto.Message](fn, o...)
 			return a.PID(), ref, err
@@ -169,16 +174,13 @@ func ChildSupervisor(name string, spec Spec, opts ...proc.SpawnOption) ChildSpec
 	}}
 }
 
-// childOpts names a child, if it has a name, and links it to its
-// supervisor, a safeguard beside the orderly stop the supervisor makes when
-// it ends. opts must not hold proc.LinkChild: the supervisor, which does
-// not trap exits, would end whenever the child did.
+// childOpts are opts, then what the supervisor sets whatever they say: the
+// child's name, none if it is empty, and a link to its supervisor, a
+// safeguard beside the orderly stop the supervisor makes when it ends. opts
+// must not hold proc.LinkChild: the supervisor, which does not trap exits,
+// would end whenever the child did.
 func childOpts(name string, opts []proc.SpawnOption) []proc.SpawnOption {
-	own := []proc.SpawnOption{proc.LinkParent()}
-	if name != "" {
-		own = append(own, proc.WithName(name))
-	}
-	return append(own, opts...)
+	return slices.Concat(opts, []proc.SpawnOption{proc.WithName(name), proc.LinkParent()})
 }
 
 // Spec describes a supervisor.
@@ -350,18 +352,23 @@ var (
 // the children sup has already: it returns once the child has started. from
 // is who asks, the Node or a Process, as for proc.Addr.Call, and must be
 // on sup's node: a spec holds Go functions, which no message can carry, and
-// sup refuses a caller of another node. The child is sup's like the others, except that
-// once it ends for good (it is temporary, or transient and ended normally,
-// or StopChild stopped it), sup forgets it. Anonymous children, with an
-// empty Name, are how a supervisor keeps a pool of workers, each started
-// as it is needed.
+// sup refuses a caller of another node. The child is sup's like the others,
+// except that once it ends for good (it is temporary, or transient and ended
+// normally, or StopChild stopped it), sup forgets it. Anonymous children,
+// with an empty Name, are how a supervisor keeps a pool of workers, each
+// started as it is needed.
 //
 // If sup has a child of spec's name running already, StartChild starts
 // nothing and returns that child's PID with ErrAlreadyStarted, so a caller
 // that means to start a named child unless it runs takes the PID either
 // way. A child of that name that has exited, and whose exit sup has yet to
 // handle, is waited for: sup restarts it, which is then the child that
-// runs, or forgets it and starts spec.
+// runs, or forgets it, if StartChild added it, and starts spec. A child of
+// sup's Spec that has ended for good keeps its name, and spec is refused,
+// as a second child of the name. While sup's restart waits for an old
+// process to exit, and while an old process of a child StartChild added
+// holds its name past its Shutdown, the call is answered ErrBusy, to make
+// again once that process has exited.
 //
 // The spec is checked as in Spec, and a child that fails to start is an
 // error, which sup does not count as a restart. sup's errors come back as
@@ -375,20 +382,26 @@ func StartChild(ctx context.Context, from proc.Caller, sup proc.Target, spec Chi
 	id := requestID.Add(1)
 	requests.Store(id, spec)
 	defer requests.Delete(id)
-	r, err := proc.AddrOf[proto.Message](sup).Call[*actorv1.Started](ctx, from, &actorv1.Control{Op: &actorv1.Control_Start{Start: id}})
+	return startCall(ctx, from, sup, &actorv1.Control{Op: &actorv1.Control_Start{Start: id}})
+}
+
+// startCall asks sup to start a child, and returns the PID it answers with.
+func startCall(ctx context.Context, from proc.Caller, sup proc.Target, req *actorv1.Control) (proc.PID, error) {
+	r, err := proc.AddrOf[proto.Message](sup).Call[*actorv1.Started](ctx, from, req)
 	if err != nil {
 		return proc.PID{}, err
 	}
+	pid := proc.PIDFromProto(r.GetPid())
 	if r.GetAlready() {
-		return proc.PIDFromProto(r.GetPid()), ErrAlreadyStarted
+		return pid, ErrAlreadyStarted
 	}
-	return proc.PIDFromProto(r.GetPid()), nil
+	return pid, nil
 }
 
-// ErrAlreadyStarted is StartChild's error when the supervisor has a child of
-// the spec's name running already. StartChild returns that child's PID with
-// it.
-var ErrAlreadyStarted = errors.New("actor: StartChild: a child of that name is running already")
+// ErrAlreadyStarted is StartChild's and StartChildFrom's error when the
+// supervisor has a child of the spec's name running already. They return
+// that child's PID with it.
+var ErrAlreadyStarted = errors.New("actor: a child of that name is running already")
 
 // StartChildFrom asks the supervisor sup, which may run on another node, to
 // start the child its factory named factory builds from arg (see
@@ -398,101 +411,38 @@ var ErrAlreadyStarted = errors.New("actor: StartChild: a child of that name is r
 // on sup's node, turns it into a spec there. The child is sup's as one
 // StartChild added is, forgotten once it ends for good.
 //
-// With WithMonitor, the caller monitors the child once sup has answered,
-// and StartChildFrom returns the monitor's Ref; WithLink links the caller to
-// the child instead. Either needs from to be a process, the only kind of
-// caller a Down or an exit reaches: from the Node, the call is not made. A
-// start that fails leaves no monitor or link behind, and no Down comes of
-// it: the error says it failed, which a Down never does. The watch is placed
-// as Process.Monitor and Process.Link place one, once it reaches the child's
-// node: a child that has exited by then is watched after it ended, and its
-// Down, or the exit signal, says noproc, not its reason. sup itself watches
-// the child from before it runs, and restarts it as its spec says. A link
-// to sup's node that broke after the answer is redialed for the watch, as
-// Process.Monitor redials, up to Config.DialTimeout whatever ctx says, and
-// not while dials to it are failing (Config.DialBackoff): the watch then
-// ends at once with noconnection. Once
-// StartChildFrom has returned the child, a link to sup's node that breaks
-// is its Down, with noconnection.
+// StartChildFrom places no watch. A caller that is to hear of the child's
+// exit monitors the PID it returns, or links to it, as with any process: a
+// child that has exited by the time the watch reaches it is then a Down, or
+// an exit signal, with noproc, not its reason. sup itself watches the child
+// from before it runs, and restarts it as its spec says.
 //
 // As with StartChild, a child of the spec's name that runs already is not
-// started again: StartChildFrom returns its PID with ErrAlreadyStarted, and
-// the monitor or link, on that child. So when an answer is lost, a link that
-// broke or a ctx that ended, a named child may have started unwatched, and
-// starting it again finds it, with a watch. An anonymous child has no name to
-// be found by: sup lists it (Children), and it runs until it ends. The watch
-// is of the child's process: a restart sup makes is a new one, which
-// StartChildFrom of the name watches again.
+// started again: StartChildFrom returns its PID with ErrAlreadyStarted. So
+// when an answer is lost, a link that broke or a ctx that ended, a named
+// child may have started unknown to the caller, and starting it again finds
+// it. An anonymous child has no name to be found by: sup lists it
+// (Children), and it runs until it ends.
 //
-//	pid, ref, err := actor.StartChildFrom(p.Context(), p, sup, "peer", &roomspb.Join{Peer: id}, actor.WithMonitor())
+//	pid, err := actor.StartChildFrom(p.Context(), p, sup, "peer", &roomspb.Join{Peer: id})
 //	switch {
 //	case errors.Is(err, ErrFull):
-//		// try another node
+//		return placeElsewhere(p, id)
 //	case err != nil && !errors.Is(err, actor.ErrAlreadyStarted):
 //		return err
 //	}
-//	// A Down with ref comes when pid exits, with noproc if it has already.
+//	ref := p.Monitor(pid) // its Down comes when pid exits, with noproc if it has
 //
 // The factory's refusal is the error, as the factory returned it, which
 // errors.Is tells apart; ErrNoFactory when sup has no factory of that name.
 // The other errors are StartChild's.
-func StartChildFrom(ctx context.Context, from proc.Caller, sup proc.Target, factory string, arg proto.Message, opts ...StartOption) (proc.PID, proc.Ref, error) {
-	var o startOpts
-	for _, opt := range opts {
-		opt(&o)
-	}
+func StartChildFrom(ctx context.Context, from proc.Caller, sup proc.Target, factory string, arg proto.Message) (proc.PID, error) {
 	a, err := anypb.New(arg)
 	if err != nil {
-		return proc.PID{}, proc.Ref{}, fmt.Errorf("actor: StartChildFrom: %w", err)
+		return proc.PID{}, fmt.Errorf("actor: StartChildFrom: %w", err)
 	}
-	req := &actorv1.Control{Op: &actorv1.Control_StartFrom{StartFrom: &actorv1.StartFrom{Factory: factory, Arg: a}}}
-	var w watcher
-	switch {
-	case o.monitor && o.link:
-		return proc.PID{}, proc.Ref{}, errors.New("actor: StartChildFrom: WithMonitor or WithLink, not both")
-	case o.monitor || o.link:
-		var ok bool
-		if w, ok = from.(watcher); !ok {
-			return proc.PID{}, proc.Ref{}, errors.New("actor: StartChildFrom: WithMonitor and WithLink need from to be a process")
-		}
-	}
-	r, err := proc.AddrOf[proto.Message](sup).Call[*actorv1.Started](ctx, from, req)
-	if err != nil {
-		return proc.PID{}, proc.Ref{}, err
-	}
-	pid := proc.PIDFromProto(r.GetPid())
-	var ref proc.Ref
-	switch {
-	case o.monitor:
-		ref = w.Monitor(pid)
-	case o.link:
-		w.Link(pid)
-	}
-	if r.GetAlready() {
-		return pid, ref, ErrAlreadyStarted
-	}
-	return pid, ref, nil
+	return startCall(ctx, from, sup, &actorv1.Control{Op: &actorv1.Control_StartFrom{StartFrom: &actorv1.StartFrom{Factory: factory, Arg: a}}})
 }
-
-// watcher is a process, as StartChildFrom's from: what can watch the child.
-type watcher interface {
-	Monitor(proc.Target) proc.Ref
-	Link(proc.Target)
-}
-
-// StartOption configures StartChildFrom.
-type StartOption func(*startOpts)
-
-type startOpts struct{ monitor, link bool }
-
-// WithMonitor has the caller of StartChildFrom monitor the child once
-// started: StartChildFrom returns the monitor's Ref.
-func WithMonitor() StartOption { return func(o *startOpts) { o.monitor = true } }
-
-// WithLink links the caller of StartChildFrom to the child once started: the
-// child's exit ends the caller, with its reason, or noproc if it had exited
-// before the link reached it, or reaches it as an Exited if it traps exits.
-func WithLink() StartOption { return func(o *startOpts) { o.link = true } }
 
 // ErrNoFactory is StartChildFrom's error when the supervisor has no factory
 // of that name.
@@ -676,13 +626,15 @@ func (s *supervisor) drain(busy bool) {
 // answers the calls it holds with ErrBusy.
 const busyAfter = 100 * time.Millisecond
 
-// ErrBusy is what a supervisor answers a call with, StartChild, StopChild
-// and Children included, once it has waited past busyAfter for a child to
-// exit: try again.
+// ErrBusy is what a supervisor answers when a child's old process has yet
+// to exit: a StartChild while a restart waits for one, or of a name one
+// holds past its Shutdown, and any call, StartChild, StopChild and Children
+// included, once the supervisor has waited past busyAfter for a child to
+// exit. Try again.
 var ErrBusy = errors.New("actor: the supervisor is waiting for a child to exit; try again")
 
 func (s *supervisor) start(k *kid) error {
-	pid, ref, err := k.spec.start(s.p)
+	pid, ref, err := k.spec.start(s.p, k.spec.Name)
 	if err != nil {
 		return err
 	}
@@ -743,16 +695,26 @@ func (s *supervisor) build(r *actorv1.StartFrom) (ChildSpec, error) {
 // StopChild that forgets a child, held again while that is still so. The
 // child's Down comes, since the supervisor monitors every child that runs,
 // and by then it has been restarted or forgotten; unless StopChild forgot
-// it, taking the monitor back.
+// it, taking the monitor back. A call for the name of a child StartChild
+// added whose old process holds it past its Shutdown (kid.left) is answered
+// ErrBusy, not held: that process may never exit, and may be the caller.
+// One for a Spec's child left so goes to add, which refuses it while a
+// restart owes the child a start, and for good once it has ended.
 func (s *supervisor) startChild(m proc.Msg[proto.Message], spec ChildSpec) {
-	if i := slices.IndexFunc(s.kids, func(k *kid) bool { return k.running && spec.Name != "" && k.spec.Name == spec.Name }); i >= 0 {
+	if i := slices.IndexFunc(s.kids, func(k *kid) bool { return spec.Name != "" && k.spec.Name == spec.Name }); i >= 0 {
 		k := s.kids[i]
-		if _, alive := s.p.Node().Process(k.pid); !alive {
-			s.held = append(s.held, heldStart{m, spec})
+		if k.dynamic && !k.left.IsZero() {
+			_ = m.Reply(nil, ErrBusy) // forgotten, or restarted, once it exits
 			return
 		}
-		_ = m.Reply(&actorv1.Started{Pid: k.pid.Proto(), Already: true}, nil)
-		return
+		if k.running {
+			if _, alive := s.p.Node().Process(k.pid); !alive {
+				s.held = append(s.held, heldStart{m, spec})
+				return
+			}
+			_ = m.Reply(&actorv1.Started{Pid: k.pid.Proto(), Already: true}, nil)
+			return
+		}
 	}
 	pid, err := s.add(spec)
 	if err != nil {
@@ -767,7 +729,7 @@ func (s *supervisor) add(spec ChildSpec) (proc.PID, error) {
 	if slices.ContainsFunc(s.kids, func(k *kid) bool { return k.pending }) {
 		// Started now, it would come before children the restart owes a
 		// start.
-		return proc.PID{}, errors.New("actor: StartChild: a restart is waiting for a child's previous process to exit; try again")
+		return proc.PID{}, ErrBusy
 	}
 	seen := map[string]bool{}
 	for _, k := range s.kids {
