@@ -3,6 +3,7 @@ package actor_test
 import (
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -363,6 +364,83 @@ func TestChildHandlerIsFreshOnRestart(t *testing.T) {
 		}
 		if actor.Permanent.String() != "permanent" || actor.Transient.String() != "transient" || actor.Temporary.String() != "temporary" {
 			t.Fatal("restart strings")
+		}
+	})
+}
+
+// exitGate holds the first exit of the process named name, once armed, in
+// OnExit: proc calls it once the process has left the registry with its
+// name, and before its Down goes out.
+type exitGate struct {
+	proc.NopHooks
+	name    string
+	armed   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g *exitGate) OnExit(info proc.Info, _ string) {
+	if info.Name == g.name && g.armed.CompareAndSwap(true, false) {
+		close(g.entered)
+		<-g.release
+	}
+}
+
+// A start of a name whose child has gone, its Down still to come, is held,
+// through a StopChild of another child too; StopChild forgets that child,
+// whose Down then never comes, so the held start is answered then, with a
+// new child.
+func TestStartChildHeldThenStopChild(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := &exitGate{name: "w", entered: make(chan struct{}), release: make(chan struct{})}
+		defer close(g.release)
+		n := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(g)}, "a").Node("a")
+		sup, err := actor.Supervise(n, actor.Spec{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, err := actor.StartChild(t.Context(), n, sup, actor.ChildFunc("w", worker))
+		if err != nil {
+			t.Fatal(err)
+		}
+		other, err := actor.StartChild(t.Context(), n, sup, actor.ChildFunc("x", worker))
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.armed.Store(true)
+		send(t, n, "w", 0)
+		<-g.entered
+		var again proc.PID
+		started := make(chan error, 1)
+		go func() {
+			var err error
+			again, err = actor.StartChild(t.Context(), n, sup, actor.ChildFunc("w", worker))
+			started <- err
+		}()
+		for _, stopped := range []string{"", "x"} {
+			if stopped != "" {
+				if err := actor.StopChild(t.Context(), n, sup, other); err != nil {
+					t.Fatal(err)
+				}
+			}
+			synctest.Wait()
+			select {
+			case err := <-started:
+				t.Fatalf("a start answered before the Down of the child it names (%q stopped): %v, %v", stopped, again, err)
+			default:
+			}
+		}
+		if err := actor.StopChild(t.Context(), n, sup, first); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		select {
+		case err := <-started:
+			if err != nil || again == first || again != pidOf(t, n, "w") {
+				t.Fatalf("%v, %v; first %v", again, err, first)
+			}
+		default:
+			t.Fatal("the held start is still held once StopChild forgot the child")
 		}
 	})
 }

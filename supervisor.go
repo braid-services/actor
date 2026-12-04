@@ -581,13 +581,13 @@ type supervisor struct {
 	kids    []*kid
 	history []time.Time               // restarts within the window
 	saved   []proc.Msg[proto.Message] // taken from the mailbox while waiting (see drain)
-	held    []heldStart               // StartChild calls waiting for a child's Down (see startChild)
+	held    []heldStart               // starts of a name whose child has gone (see startChild)
 	ready   chan error
 	once    sync.Once
 }
 
-// heldStart is a StartChild call the supervisor answers once it has
-// handled a Down.
+// heldStart is a StartChild or StartChildFrom call answerHeld answers
+// afresh.
 type heldStart struct {
 	m    proc.Msg[proto.Message]
 	spec ChildSpec
@@ -620,14 +620,20 @@ func (s *supervisor) run(p *proc.Process[proto.Message]) error {
 				return err
 			}
 			s.forget()
-			held := s.held
-			s.held = nil
-			for _, h := range held {
-				s.startChild(h.m, h.spec)
-			}
+			s.answerHeld()
 		case m.IsCall():
 			s.control(m)
 		}
+	}
+}
+
+// answerHeld answers afresh the starts held for a child that had gone (see
+// startChild).
+func (s *supervisor) answerHeld() {
+	held := s.held
+	s.held = nil
+	for _, h := range held {
+		s.startChild(h.m, h.spec)
 	}
 }
 
@@ -731,12 +737,14 @@ func (s *supervisor) build(r *actorv1.StartFrom) (ChildSpec, error) {
 }
 
 // startChild answers the StartChild or StartChildFrom call m for spec. A
-// child of spec's name that runs is the answer. One that has exited, and
-// whose Down the supervisor has yet to handle, has freed its name already:
-// the call is held until the supervisor has handled a Down, then answered
-// afresh, when the child has been restarted, or forgotten; so is one for a
-// child proc reports exiting (proc.StateExiting). The Down comes, since the
-// supervisor monitors every child that runs.
+// child of spec's name that runs is the answer. One that proc reports
+// exiting (proc.StateExiting), or that has exited and whose Down the
+// supervisor has yet to handle, is not: the call is held, and answered
+// afresh after each Down the supervisor handles and each StopChild that
+// forgets a child, held again while that is still so. The child's Down
+// comes, since the supervisor monitors every child that runs, and by then
+// it has been restarted or forgotten; unless StopChild forgot it, taking
+// the monitor back.
 func (s *supervisor) startChild(m proc.Msg[proto.Message], spec ChildSpec) {
 	if i := slices.IndexFunc(s.kids, func(k *kid) bool { return k.running && spec.Name != "" && k.spec.Name == spec.Name }); i >= 0 {
 		k := s.kids[i]
@@ -806,6 +814,7 @@ func (s *supervisor) stopChild(pid proc.PID) error {
 			s.stop(k)
 			if k.left.IsZero() {
 				s.kids = slices.Delete(s.kids, i, i+1)
+				s.answerHeld() // its monitor is taken back: no Down of it comes, but one queued already, which matches no kid
 			} else {
 				// Kept until it has exited, which the supervisor's end
 				// waits for, then forgotten.
