@@ -1,0 +1,18 @@
+// Messages used by actor's own tests.
+syntax = "proto3";
+
+package braid.actor.test.v1;
+
+option go_package = "braid.services/actor/internal/testpb;testpb";
+
+message Ping {
+  int64 n = 1;
+}
+
+message Pong {
+  int64 n = 1;
+}
+
+message Reserve {
+  string id = 1;
+}

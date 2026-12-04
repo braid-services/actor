@@ -19,7 +19,7 @@ deleted; git keeps it.
 | D3 | Fresh history: one import commit naming floatdrop/grpcproc@v0.17.0 | The rationale that lived in old commit messages and the old `docs/DESIGN.md` moves into this repository's `docs/DESIGN.md` as it is needed |
 | D4 | Dependencies: the standard library, braid.services/proc and protobuf | Until proc's v0.1.0, `go.mod` requires a commit of proc's `main`. What actor needs of proc is changed in proc, before its tag, not worked around here |
 | D5 | Names on the wire say `braid`, names seen from Go say `actor`, as in proc | Proto package `braid.actor.v1` at `proto/braid/actor/v1/actor.proto`, Go package `braid.services/actor/proto/braid/actor/v1` (`actorv1`); the tests' messages `braid.actor.test.v1`; error prefixes `actor: ` |
-| D6 | `braid/proc/v1/proc.proto`, which `actor.proto` imports for `PID`, is a copy under `third_party/` of the one in the proc that `go.mod` requires | buf's workspace holds `proto` and `third_party`, and generates only `proto`. CI fails when the copy and the required proc's differ |
+| D6 | `braid/proc/v1/proc.proto`, which `actor.proto` imports for `PID`, is a copy under `third_party/` of the one in the proc that `go.mod` requires | buf's workspace holds `proto`, `internal` (the tests' messages) and `third_party`, and generates the first two. CI fails when the copy and the required proc's differ |
 | D7 | A remote start and watch follows proc's D19: `StartChildFrom` with `WithMonitor` or `WithLink` calls the supervisor, then monitors or links to the PID it answers | A child that exits between its start and the watch is `Down{noproc}`, or an exit signal with `noproc`; the supervisor no longer places a caller's watch on the child it answers with. A supervisor still watches its own children from before they run (`SpawnMonitor`), on their node |
 | D8 | Verification as in proc: an invariant map, mutation testing in proc's two passes, 100% coverage, the nightly stress run | No formal model unless the audit finds a protocol worth one |
 | D9 | The first tag is v0.1.0, after proc's v0.1.0, and requires it | Never tag a version not meant to exist, as the proxy keeps it |
@@ -56,7 +56,11 @@ commit message:
 
 - `Addr.CallMonitor`, `Addr.CallLink`, `Msg.Watch` and `WatchedBy` (proc's
   D19): D7;
-- `Node.Name` (proc's D16): `ID().Name`.
+- `Node.Subscribe` (proc's b9d59e3): a supervisor waits for a stopped child
+  with `Node.Wait`;
+- `Node.Name` (proc's D16): `ID().Name`;
+- in the tests, `Node.SendTo` and `Node.CallTo` (proc's D17) and
+  `ReasonKilled`, which proc never produced.
 
 What comes over:
 
@@ -91,6 +95,10 @@ Done when:
   `scripts/mutate.sh`), with `testdata/mutation/equivalent.txt`, and the
   weekly job.
 - Coverage at 100%, and CI fails below it.
+- Tests for two branches the import added that no test reaches on purpose:
+  `startChild` holding a start while proc reports the child
+  `StateExiting`, and `await` going on after `Node.Wait`'s noproc for a
+  process that still holds its name.
 - The nightly stress run: `go test -race -count=25 -cpu=1,2,4,8 ./...`.
 
 Done when: every invariant has a guard, both passes leave no unexplained

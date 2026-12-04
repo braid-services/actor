@@ -27,3 +27,38 @@ jobs:
           version: v2.15.0
       - name: Test
         run: go test -race -count=1 ./...
+      # Measured, and the statements no test runs listed; Phase 2 of PLAN.md
+      # holds it at 100%.
+      - name: Coverage of the package
+        run: |
+          go test -count=1 -coverprofile="$RUNNER_TEMP/cover.out" -coverpkg=. .
+          echo "coverage of .: $(go tool cover -func="$RUNNER_TEMP/cover.out" | awk '/^total:/ {print $3}')"
+          awk 'NR > 1 { runs[$1] += $NF } END { for (b in runs) if (runs[b] == 0) print "not run: " b }' "$RUNNER_TEMP/cover.out" | sort
+
+  generate:
+    name: generated code
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+      - uses: bufbuild/buf-action@v1
+        with:
+          setup_only: true
+      # The version that wrote the committed files, so a new release is not
+      # a diff.
+      - run: go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+      # D6: buf resolves braid/proc/v1/proc.proto from this copy, which must be
+      # the one in the proc that go.mod requires.
+      - name: proc.proto is the required proc's
+        run: |
+          go mod download braid.services/proc
+          diff third_party/braid/proc/v1/proc.proto "$(go list -m -f '{{.Dir}}' braid.services/proc)/proto/braid/proc/v1/proc.proto" \
+            || (echo "third_party/braid/proc/v1/proc.proto differs from the required proc's: copy it (see CLAUDE.md)" && exit 1)
+      - name: Lint and regenerate
+        run: |
+          buf lint
+          buf generate
+          # status, not diff: a generated file never committed is untracked.
+          test -z "$(git status --porcelain -- '*.pb.go')" || (git status --short -- '*.pb.go' && git diff -- '*.pb.go' && echo "generated code is stale: run buf generate (see CLAUDE.md)" && exit 1)

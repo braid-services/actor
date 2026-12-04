@@ -1,0 +1,70 @@
+// braid.actor.v1 is what braid.services/actor's supervisors are called with.
+syntax = "proto3";
+
+package braid.actor.v1;
+
+import "google/protobuf/any.proto";
+import "google/protobuf/empty.proto";
+import "braid/proc/v1/proc.proto";
+
+option go_package = "braid.services/actor/proto/braid/actor/v1;actorv1";
+
+// Control asks a supervisor to start a child, to stop one, or which
+// children it has.
+message Control {
+  oneof op {
+    // A child spec its caller registered in the actor package under this
+    // id. A spec holds Go functions, so only a supervisor on the caller's
+    // node can start it. Answered with Started.
+    uint64 start = 1;
+    // A running child to stop and forget.
+    braid.proc.v1.PID stop = 2;
+    // Answered with Children.
+    google.protobuf.Empty which_children = 3;
+    // A child one of the supervisor's factories builds, from any node.
+    // Answered with Started.
+    StartFrom start_from = 4;
+  }
+}
+
+// StartFrom names a factory of the supervisor's Spec, and the argument it
+// builds a child spec from.
+message StartFrom {
+  string factory = 1;
+  google.protobuf.Any arg = 2;
+}
+
+// Started answers a start with the child's PID.
+message Started {
+  braid.proc.v1.PID pid = 1;
+  // A child of the spec's name was running already: pid is that child's,
+  // and the spec was not started.
+  bool already = 2;
+}
+
+// Children answers which_children: the supervisor's children, in the order
+// it starts them.
+message Children {
+  repeated Child children = 1;
+}
+
+message Child {
+  // Empty for an anonymous child.
+  string name = 1;
+  // Unset unless the child runs.
+  braid.proc.v1.PID pid = 2;
+  // A restart owes the child a start, which waits for a process to exit.
+  bool restarting = 3;
+  Restart restart = 4;
+  // How many times the supervisor has restarted it.
+  uint32 restarts = 5;
+  // The child is a supervisor itself.
+  bool supervisor = 6;
+}
+
+enum Restart {
+  RESTART_UNSPECIFIED = 0;
+  RESTART_PERMANENT = 1;
+  RESTART_TRANSIENT = 2;
+  RESTART_TEMPORARY = 3;
+}
