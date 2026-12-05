@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/braid.svg" alt="" width="100%"></p>
+
 # actor
 
 [![CI](https://github.com/braid-services/actor/actions/workflows/ci.yml/badge.svg)](https://github.com/braid-services/actor/actions/workflows/ci.yml)
