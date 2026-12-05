@@ -7,12 +7,8 @@ handler loop in the style of `gen_server`, supervisors that start children
 and restart what fails, and workers that answer calls while the actor goes
 on. It uses only proc's public API.
 
-The code is moving here from floatdrop/grpcproc v0.17.0's `actor` package,
-which is frozen: nothing is fixed there. [`PLAN.md`](PLAN.md) is the plan.
-Its decisions are settled; its phases say what comes next and when each is
-done. Read it before starting work, and keep it current: an open question
-that is settled moves into the decisions table, and a phase's step that
-changes is changed there first.
+The code came from floatdrop/grpcproc v0.17.0's `actor` package, which is
+frozen: nothing is fixed there.
 
 The package: `actor.go` (`Handler` and the optional interfaces, `CallsOnly`,
 `Run`, `Serve`, `ErrStop`, `ErrNoReply`), `supervisor.go` (`Spec`, `ChildSpec` and
@@ -21,7 +17,7 @@ its constructors, `Factory`, `Supervise`, `StartChild`, `StartChildFrom`,
 `workers.go` (`Workers`, `ReplyLater`). `proto/braid/actor/v1` is what
 supervisors are called with; `internal/testpb` holds the tests' messages;
 `third_party/braid/proc/v1/proc.proto` is proc's, for buf to resolve
-`actor.proto`'s import (D6). Tests are grouped by behaviour, in files named
+`actor.proto`'s import. Tests are grouped by behaviour, in files named
 for it, with shared helpers in `helpers_test.go`; `example_test.go` holds
 the godoc examples. `docs/DESIGN.md` is why each part is as it is,
 `CHANGES.md` what changed, release by release, and `docs/INVARIANTS.md` is
@@ -40,9 +36,9 @@ listed in `testdata/mutation/equivalent.txt`.
   `slices.Contains`, `slices.SortFunc`, `maps.Keys`, `cmp.Or`, `errors.Join`,
   `sync.OnceValue`. If a builtin or stdlib function does it, call it.
 - **Dependencies are the standard library, braid.services/proc and
-  protobuf** (D4). What actor needs of proc is changed in proc, in
+  protobuf**. What actor needs of proc is changed in proc, in
   github.com/braid-services/proc, not worked around here.
-- **Names on the wire say `braid`, names seen from Go say `actor`** (D5):
+- **Names on the wire say `braid`, names seen from Go say `actor`**:
   the proto package `braid.actor.v1`; error prefixes `actor: `.
 - **Comments are short.** State what the code does or which invariant it
   carries, in one line where possible. Do not narrate the change, justify the
@@ -105,7 +101,7 @@ directory with `use . ../proc` builds against the proc checkout beside it.
 
 **Only proc's public API.** An actor, a supervisor and a worker are each a
 proc process; nothing here reaches inside proc, and what actor needs that
-proc lacks is added to proc (D4).
+proc lacks is added to proc.
 
 **The handler loop.** `Run(h)` turns a `Handler[M]` into a process function.
 `CallHandler`, `DownHandler`, `ExitedHandler`, `Initializer` and `Terminator`
@@ -151,9 +147,10 @@ functions, to a supervisor on the caller's node through a package-level
 table (`requests`), by id; `StopChild` and `Children` work across nodes.
 `StartChildFrom` asks a supervisor on any node for a child one of its
 `Spec.Factories` builds from a message. A named child that runs is the
-answer, with `ErrAlreadyStarted`. Neither places a watch (D10): a caller
+answer, with `ErrAlreadyStarted`. Neither places a watch: a caller
 monitors or links to the PID it is answered with, and a child that has
-exited by the time the watch reaches it is `noproc` (D7). A spec's `start`
+exited by the time the watch reaches it is `noproc` (`docs/DESIGN.md`,
+Children from anywhere). A spec's `start`
 is given the `Name` the spec has when it starts (I21), so a renamed copy
 registers its new name.
 
@@ -186,7 +183,7 @@ it. The rules most easily broken:
 - **Deterministic time is `testing/synctest`.** Nodes and `proctest`
   clusters run inside a bubble; a test that waits for quiet calls
   `synctest.Wait`, as one must before it ends a child whose remote watch
-  it expects to see the real reason (D7).
+  it expects to see the real reason.
 - **`proctest` is the cluster.** `proctest.New(t, "a", "b")` gives nodes
   linked over bufconn; supervisors and their callers on different nodes
   are a plain `go test`.

@@ -117,7 +117,7 @@ func TestStartChildFrom(t *testing.T) {
 
 // A child that exits at once has started: StartChildFrom returns it, and a
 // monitor of it gets its Down, with noproc when the child had exited before
-// the monitor reached it (D7), as it all but always has.
+// the monitor reached it, as it all but always has.
 // Guards I15.
 func TestStartChildFromOfAChildThatExitsAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

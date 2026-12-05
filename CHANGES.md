@@ -5,7 +5,7 @@ fixed. A change to `braid.actor.v1`, the messages supervisors are called
 with, says whether nodes of the last release and the new one can call each
 other's supervisors.
 
-## v0.1.0 (unreleased)
+## v0.1.0 (2026-12-05)
 
 The first release of `braid.services/actor`: a handler loop in the style of
 `gen_server`, supervisors that start children and restart what fails, and
@@ -29,7 +29,13 @@ The package is `github.com/floatdrop/grpcproc/actor` at v0.17.0, moved onto
 proc. To move:
 
 - Import `braid.services/actor` for `github.com/floatdrop/grpcproc/actor`,
-  and braid.services/proc for grpcproc, whose own moves its notes list.
+  and braid.services/proc for grpcproc, whose own moves
+  [its notes](https://github.com/braid-services/proc/blob/v0.1.0/CHANGES.md)
+  list. The messages supervisors are called with, `actorv1`, are
+  `braid.services/actor/proto/braid/actor/v1` for
+  `github.com/floatdrop/grpcproc/proto/grpcproc/actor/v1`, and a `.proto`
+  that imports them imports `braid/actor/v1/actor.proto` for
+  `grpcproc/actor/v1/actor.proto`.
 - `StartChildFrom` takes no options and returns no `Ref`:
   `pid, err := actor.StartChildFrom(ctx, p, sup, factory, arg)`. For what
   `WithMonitor` did, call `p.Monitor(pid)` after it, and `p.Link(pid)` for
@@ -41,9 +47,10 @@ proc. To move:
   or an exit signal with `noproc`, not its reason.
 - A `proc.WithName` among a child's options is overridden by its
   `ChildSpec`'s `Name`, which the supervisor knows the child by: give the
-  name to `Child`, `ChildFunc` or `ChildSupervisor` instead. A child named
-  only by its options was taken for anonymous, so one that outlived its
-  `Shutdown` was not waited for, and its restart failed on the name.
+  name to `Child`, `ChildFunc` or `ChildSupervisor` instead. A `Child` or
+  `ChildFunc` named only by its options was taken for anonymous, so one
+  that outlived its `Shutdown` was not waited for, and its restart failed
+  on the name.
 - `ErrAlreadyStarted`'s text no longer names `StartChild`, as
   `StartChildFrom` returns it too; match it with `errors.Is`.
 - Supervisors are called with `braid.actor.v1` messages, not
@@ -56,9 +63,10 @@ proc. To move:
 - `Serve(h, call, message)` runs `h` as `Run` runs a `Handler`, with its
   calls handed to `call` and what is sent to it to `message`: the
   dispatch protoc-gen-braid writes for a contract, whose handler interface
-  `h` implements, and which its `Run<S>` hands to `Serve`. `h` writes no
-  `HandleCall` or `HandleMessage`; its `Init`, `Terminate`, `HandleDown`
-  and `HandleExited` run as under `Run`.
+  `h` implements, and which its `Run<S>` hands to `Serve`. `h` needs no
+  `HandleCall` or `HandleMessage`, and `Serve` calls neither if it has
+  them; its `Init`, `Terminate`, `HandleDown` and `HandleExited` run as
+  under `Run`.
 
 ### Fixed
 
@@ -66,11 +74,16 @@ proc. To move:
   of a template say, is registered under its new name. It was registered
   under the name it was built with, while the supervisor knew it by the new
   one.
-- A `StartChild` or `StartChildFrom` of the name of a child it added,
-  whose old process holds the name past its `Shutdown`, is answered
-  `ErrBusy`, to make again once that process has exited. After `StopChild`
-  it was refused as a second child of the name, which `Children` no longer
-  listed.
-- A `StartChild` or `StartChildFrom` while a restart waits for an old
-  process to exit is answered `ErrBusy`, which `errors.Is` matches, where
-  it was an error of its own that only said "try again".
+- A `StartChild` or `StartChildFrom` of the name of a child added by
+  `StartChild`, or stopped by `StopChild`, whose old process holds the name
+  past its `Shutdown`, is answered `ErrBusy`, to make again once that
+  process has exited. After `StopChild` it was refused as a second child
+  of the name, which `Children` no longer listed.
+- A `StartChild` or `StartChildFrom` that would add a child while a
+  restart waits for an old process to exit is answered `ErrBusy`, which
+  `errors.Is` matches, where its error had no sentinel to match.
+- A `StartChild` or `StartChildFrom` held because the named child had
+  exited, its `Down` not yet handled, is answered when a `StopChild` of
+  that child forgets it. It waited for another child's `Down`, or until
+  its caller gave up, since `StopChild` demonitors the child and its `Down`
+  never came.

@@ -17,8 +17,7 @@ go get braid.services/actor
 
 Go 1.27.1 or later, as for proc.
 
-**Pre-1.0.** v0.1.0, the first release, is not tagged yet; it follows
-proc's v0.1.0. Until 1.0 a minor release may change the API and the wire;
+**Pre-1.0.** Until 1.0 a minor release may change the API and the wire;
 [CHANGES.md](CHANGES.md) says what changed and how to move, from
 floatdrop/grpcproc v0.17.0's `actor` package included.
 
@@ -126,6 +125,7 @@ supervisor starts it again under its name from a fresh `Tally`, at 0.
 - [docs/INVARIANTS.md](docs/INVARIANTS.md): every promise, where the code
   keeps it, and the tests that fail when it breaks.
 - [CHANGES.md](CHANGES.md): what changed, release by release.
+- [RELEASING.md](RELEASING.md): how a release is made.
 
 ## License
 

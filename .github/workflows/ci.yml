@@ -53,7 +53,7 @@ jobs:
       # The version that wrote the committed files, so a new release is not
       # a diff.
       - run: go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
-      # D6: buf resolves braid/proc/v1/proc.proto from this copy, which must be
+      # buf resolves braid/proc/v1/proc.proto from this copy, which must be
       # the one in the proc that go.mod requires.
       - name: proc.proto is the required proc's
         run: |
