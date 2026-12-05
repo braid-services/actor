@@ -197,14 +197,14 @@ type GreeterHandler interface {
 	Greet(p *proc.Process[proto.Message], m proc.Msg[proto.Message], req *wrapperspb.StringValue) (*wrapperspb.StringValue, error)
 }
 
-func HandleGreeterCall(s GreeterHandler, p *proc.Process[proto.Message], m proc.Msg[proto.Message]) (proto.Message, error) {
+func handleGreeterCall(s GreeterHandler, p *proc.Process[proto.Message], m proc.Msg[proto.Message]) (proto.Message, error) {
 	if req, ok := m.Body.(*wrapperspb.StringValue); ok {
 		return s.Greet(p, m, req)
 	}
 	return nil, proc.ErrType
 }
 
-func HandleGreeterMessage(_ GreeterHandler, p *proc.Process[proto.Message], m proc.Msg[proto.Message]) error {
+func handleGreeterMessage(_ GreeterHandler, p *proc.Process[proto.Message], m proc.Msg[proto.Message]) error {
 	p.Log().Warn("greeter: dropped a message that is not one of its sends", "from", m.From, "type", proto.MessageName(m.Body))
 	return nil
 }
@@ -224,7 +224,7 @@ func ExampleServe() {
 	defer stop()
 
 	var h GreeterHandler = greeter{}
-	addr, err := node.Spawn(actor.Serve(h, HandleGreeterCall, HandleGreeterMessage))
+	addr, err := node.Spawn(actor.Serve(h, handleGreeterCall, handleGreeterMessage))
 	if err != nil {
 		panic(err)
 	}

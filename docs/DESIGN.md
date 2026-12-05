@@ -87,8 +87,8 @@ otherwise answer every call with an error.
 
 `Serve(h, call, message)` is the loop for the handler of a contract, which
 protoc-gen-braid writes from a protobuf service: an interface with a
-method per rpc, and `Handle<S>Call` and `Handle<S>Message`, which hand a
-message to the method its type is for. The generated `Run<S>` and
+method per rpc, and `handle<S>Call` and `handle<S>Message`, unexported,
+which hand a message to the method its type is for. The generated `Run<S>` and
 `<S>Child` run the handler through `Serve`, so a process declared in proto
 is an actor with no wiring by hand (I22). The handler would otherwise write
 a `HandleCall` and a `HandleMessage`, a line each handing to those

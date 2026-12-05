@@ -55,8 +55,8 @@ proc. To move:
 
 - `Serve(h, call, message)` runs `h` as `Run` runs a `Handler`, with its
   calls handed to `call` and what is sent to it to `message`: the
-  `Handle<S>Call` and `Handle<S>Message` protoc-gen-braid writes for a
-  contract, whose handler interface `h` implements. `h` writes no
+  dispatch protoc-gen-braid writes for a contract, whose handler interface
+  `h` implements, and which its `Run<S>` hands to `Serve`. `h` writes no
   `HandleCall` or `HandleMessage`; its `Init`, `Terminate`, `HandleDown`
   and `HandleExited` run as under `Run`.
 

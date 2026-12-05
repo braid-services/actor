@@ -121,8 +121,8 @@ func Run[M proto.Message](h Handler[M]) func(*proc.Process[M]) error {
 
 // Serve turns h into a process function as Run does, but hands its calls
 // to call and the messages sent to it without one to message: the
-// Handle<S>Call and Handle<S>Message protoc-gen-braid writes for a
-// contract, whose handler interface h implements; neither may be nil. h's
+// dispatch protoc-gen-braid writes for a contract, whose handler interface
+// h implements, and which its Run<S> hands here; neither may be nil. h's
 // Init, Terminate, HandleDown and HandleExited, if it has them, run as
 // under Run; its own HandleCall and HandleMessage, if it has them, do not.
 func Serve[M proto.Message, H any](h H, call func(H, *proc.Process[M], proc.Msg[M]) (proto.Message, error), message func(H, *proc.Process[M], proc.Msg[M]) error) func(*proc.Process[M]) error {
