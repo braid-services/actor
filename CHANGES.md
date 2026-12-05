@@ -5,6 +5,22 @@ fixed. A change to `braid.actor.v1`, the messages supervisors are called
 with, says whether nodes of the last release and the new one can call each
 other's supervisors.
 
+## v0.1.1 (2026-12-05)
+
+```sh
+go get braid.services/actor@v0.1.1
+```
+
+### Fixed
+
+- `Serve` panics at once for a nil `call` or `message`, which its doc
+  said neither may be, as `Run` does for a `CallsOnly` handler without
+  `HandleCall`. With a nil `call` the actor panicked at its first call,
+  with a nil `message` at its first message. Code that passed a nil
+  function for what its actor never received ran, and now panics: pass a
+  `call` that answers an error, or a `message` that drops what it is
+  given.
+
 ## v0.1.0 (2026-12-05)
 
 The first release of `braid.services/actor`: a handler loop in the style of

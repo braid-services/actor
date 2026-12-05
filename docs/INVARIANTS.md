@@ -432,17 +432,22 @@ its options hold. The names I08, I10 and I14 speak of are these.
 without one to `message`, each given `h`, and finds `Init`, `Terminate`,
 `HandleDown` and `HandleExited` on `h`, as `Run` does; `h`'s own
 `HandleCall` and `HandleMessage` are not called. The rest of the loop is
-`Run`'s (I16, I17).
+`Run`'s (I16, I17). `Serve` panics for a nil `call` or `message`, as `Run`
+does for a `CallsOnly` handler without `HandleCall` (I18): a nil `call` is
+not taken for no calls.
 
 - **Enforced by:** `Serve`, `served`, `loop`, which finds the optional
   interfaces on the `h` it is given
-- **Guards:** TestServe
+- **Guards:** TestServe, TestServeRefusesANilFunction
 - **Broken on purpose:** `Serve` gave `loop` no calls: TestServe. `loop`
   found the optional interfaces on what takes the messages, `served`, not
   on `h`, all four at once and each of them alone: TestServe, which was
   extended to trap exits when `HandleExited` alone failed nothing. `loop`
   handed a message to `h`'s own `HandleMessage` when it had one:
-  TestServe.
+  TestServe. `Serve` took a nil `call`, whose actor panicked at its first
+  call, or a nil `message`, whose actor panicked at its first message:
+  nothing failed, and TestServeRefusesANilFunction was written, which
+  fails for each.
 
 ## What this map leaves open
 

@@ -97,7 +97,12 @@ and a generated wrapper that had them would hide the handler's own `Init`,
 `Terminate`, `HandleDown` and `HandleExited` from `Run`'s type assertions.
 So the loop takes the dispatch as two functions and looks for the other
 interfaces on `h`; `h`'s own `HandleCall` and `HandleMessage`, if it has
-them, are not called, as the contract's dispatch is the actor's.
+them, are not called, as the contract's dispatch is the actor's. `Serve`
+panics for a nil `call` or `message`, as `Run` does for a misbuilt
+`CallsOnly`, rather than make an actor that panics at the first message
+the nil one is for. A nil `call` is not taken for an actor without calls,
+which `Run` answers with an error: the contract's dispatch always has
+both.
 
 ## Supervisors
 

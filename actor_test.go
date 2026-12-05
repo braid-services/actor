@@ -274,6 +274,27 @@ func sumMessage(a adder, _ *P, m M) error {
 	return nil
 }
 
+// Serve panics for a nil call or message function, naming which.
+// Guards I22.
+func TestServeRefusesANilFunction(t *testing.T) {
+	for _, tc := range []struct {
+		name, says string
+		make       func()
+	}{
+		{"nil call", "*actor_test.summer: call is nil", func() { _ = actor.Serve(adder(&summer{}), nil, sumMessage) }},
+		{"nil message", "*actor_test.summer: message is nil", func() { _ = actor.Serve(adder(&summer{}), sumCall, nil) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r == nil || !strings.Contains(fmt.Sprint(r), tc.says) {
+					t.Fatalf("recovered %v", r)
+				}
+			}()
+			tc.make()
+		})
+	}
+}
+
 // Guards I22.
 func TestServe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
