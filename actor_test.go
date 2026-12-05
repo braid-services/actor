@@ -230,3 +230,90 @@ func TestCallsOnlyWithoutHandleCallPanics(t *testing.T) {
 		_ = actor.Run(quoterByValue{})
 	})
 }
+
+// adder is to Serve what a contract's handler interface is: the type its
+// call and message functions take.
+type adder interface {
+	add(n int64)
+	sum() int64
+}
+
+// summer adds up what it is sent. It embeds monitoring for its HandleDown
+// and Terminate, and so has a counter's HandleCall and HandleMessage, which
+// Serve does not call. Its Init monitors as monitoring's does, and links to
+// linked, trapping exits.
+type summer struct {
+	monitoring
+	linked proc.Addr[*testpb.Ping]
+	total  int64
+}
+
+func (s *summer) Init(p *P) error {
+	p.SetTrapExit(true)
+	p.Link(s.linked)
+	return s.monitoring.Init(p)
+}
+
+func (s *summer) HandleExited(_ *P, e proc.Exited) error {
+	s.record("exited " + e.Reason)
+	return nil
+}
+
+func (s *summer) add(n int64) { s.total += n }
+func (s *summer) sum() int64  { return s.total }
+
+func sumCall(a adder, _ *P, m M) (proto.Message, error) {
+	if m.Body.GetN() == -2 {
+		return &testpb.Pong{N: a.sum()}, actor.ErrStop
+	}
+	return &testpb.Pong{N: a.sum()}, nil
+}
+
+func sumMessage(a adder, _ *P, m M) error {
+	a.add(m.Body.GetN())
+	return nil
+}
+
+// Guards I22.
+func TestServe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := proctest.New(t, "a")
+		n := c.Node("a")
+		target, _ := n.Spawn[*testpb.Ping](func(p *P) error { _, err := p.Receive(); return err })
+		linked, _ := n.Spawn[*testpb.Ping](func(p *P) error { _, err := p.Receive(); return err })
+		h := &counter{}
+		var a adder = &summer{monitoring: monitoring{target: target, counter: h}, linked: linked}
+		addr, err := n.Spawn(actor.Serve(a, sumCall, sumMessage))
+		if err != nil {
+			t.Fatal(err)
+		}
+		downs := watch(t, n, addr)
+		for _, v := range []int64{1, 2, 3} {
+			_ = addr.Send(t.Context(), n, &testpb.Ping{N: v})
+		}
+		// The functions answer: the counter's HandleCall would say 0, and
+		// its HandleMessage would count 3.
+		if r, err := addr.Call[*testpb.Pong](t.Context(), n, &testpb.Ping{}); err != nil || r.GetN() != 6 {
+			t.Fatalf("call: %v %v", r, err)
+		}
+		// Init monitored target and linked to linked, trapping exits:
+		// HandleDown and HandleExited take what they send.
+		_ = n.Exit(t.Context(), target, "gone")
+		until(t, "HandleDown gets the Down", func() bool { return strings.Contains(h.Log(), "down gone") })
+		_ = n.Exit(t.Context(), linked, "bye")
+		until(t, "HandleExited gets the Exited", func() bool { return strings.Contains(h.Log(), "exited bye") })
+		// ErrStop from call replies first, then stops normally; Terminate runs.
+		if r, err := addr.Call[*testpb.Pong](t.Context(), n, &testpb.Ping{N: -2}); err != nil || r.GetN() != 6 {
+			t.Fatalf("stop call: %v %v", r, err)
+		}
+		if d := within(t, downs); d.Reason != proc.ReasonNormal {
+			t.Fatalf("%+v", d)
+		}
+		if got := h.Log(); got != "down gone; exited bye; terminate" {
+			t.Fatalf("log: %s", got)
+		}
+		if h.count != 0 {
+			t.Fatalf("the handler's own HandleMessage ran %d times", h.count)
+		}
+	})
+}

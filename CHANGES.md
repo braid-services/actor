@@ -51,6 +51,15 @@ proc. To move:
   this package, nor the other way: proc's nodes and grpcproc's do not share
   a cluster in any case.
 
+### Added
+
+- `Serve(h, call, message)` runs `h` as `Run` runs a `Handler`, with its
+  calls handed to `call` and what is sent to it to `message`: the
+  `Handle<S>Call` and `Handle<S>Message` protoc-gen-braid writes for a
+  contract, whose handler interface `h` implements. `h` writes no
+  `HandleCall` or `HandleMessage`; its `Init`, `Terminate`, `HandleDown`
+  and `HandleExited` run as under `Run`.
+
 ### Fixed
 
 - A `ChildSpec` whose `Name` is changed after it is built, a factory's copy

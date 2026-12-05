@@ -102,7 +102,9 @@ supervisor starts it again under its name from a fresh `Tally`, at 0.
 
 - `Run` turns a `Handler`, a struct whose methods take the mailbox, into a
   process function. `HandleCall`, `HandleDown`, `HandleExited`, `Init` and
-  `Terminate` are optional.
+  `Terminate` are optional. `Serve` runs the handler of a contract
+  [protoc-gen-braid](https://github.com/braid-services/protoc-gen-braid)
+  writes from a protobuf service, with the dispatch it writes.
 - `Supervise` starts a supervisor and its children, in order:
   one-for-one, one-for-all or rest-for-one; permanent, transient or
   temporary children; a bound on restarts, past which it fails and its own

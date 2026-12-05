@@ -116,6 +116,39 @@ func Run[M proto.Message](h Handler[M]) func(*proc.Process[M]) error {
 	if _, ok := h.(interface{ callsOnly() }); ok && calls == nil {
 		panic(fmt.Sprintf("actor: %T embeds CallsOnly but has no HandleCall; with a pointer receiver, pass a pointer", h))
 	}
+	return loop(h, calls, h)
+}
+
+// Serve turns h into a process function as Run does, but hands its calls
+// to call and the messages sent to it without one to message: the
+// Handle<S>Call and Handle<S>Message protoc-gen-braid writes for a
+// contract, whose handler interface h implements; neither may be nil. h's
+// Init, Terminate, HandleDown and HandleExited, if it has them, run as
+// under Run; its own HandleCall and HandleMessage, if it has them, do not.
+func Serve[M proto.Message, H any](h H, call func(H, *proc.Process[M], proc.Msg[M]) (proto.Message, error), message func(H, *proc.Process[M], proc.Msg[M]) error) func(*proc.Process[M]) error {
+	s := served[M, H]{h, call, message}
+	return loop(h, s, s)
+}
+
+// served hands a Serve's calls and messages to its functions.
+type served[M proto.Message, H any] struct {
+	h       H
+	call    func(H, *proc.Process[M], proc.Msg[M]) (proto.Message, error)
+	message func(H, *proc.Process[M], proc.Msg[M]) error
+}
+
+func (s served[M, H]) HandleCall(p *proc.Process[M], m proc.Msg[M]) (proto.Message, error) {
+	return s.call(s.h, p, m)
+}
+
+func (s served[M, H]) HandleMessage(p *proc.Process[M], m proc.Msg[M]) error {
+	return s.message(s.h, p, m)
+}
+
+// loop is the handler loop: calls go to calls, nil for none, the other
+// messages to messages, and h's optional interfaces but CallHandler are
+// found on h.
+func loop[M proto.Message](h any, calls CallHandler[M], messages Handler[M]) func(*proc.Process[M]) error {
 	downs, _ := h.(DownHandler[M])
 	exits, _ := h.(ExitedHandler[M])
 	init, _ := h.(Initializer[M])
@@ -162,7 +195,7 @@ func Run[M proto.Message](h Handler[M]) func(*proc.Process[M]) error {
 			case m.IsCall():
 				err = call(p, calls, m)
 			default:
-				err = h.HandleMessage(p, m)
+				err = messages.HandleMessage(p, m)
 			}
 			if errors.Is(err, ErrStop) {
 				return nil

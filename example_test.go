@@ -189,3 +189,46 @@ func ExampleWorkers_ReplyLater() {
 	fmt.Println(r.GetValue(), err)
 	// Output: HELLO <nil>
 }
+
+// GreeterHandler and its dispatch are what protoc-gen-braid writes for a
+// contract `service Greeter { rpc Greet(StringValue) returns
+// (StringValue); }`, written here by hand.
+type GreeterHandler interface {
+	Greet(p *proc.Process[proto.Message], m proc.Msg[proto.Message], req *wrapperspb.StringValue) (*wrapperspb.StringValue, error)
+}
+
+func HandleGreeterCall(s GreeterHandler, p *proc.Process[proto.Message], m proc.Msg[proto.Message]) (proto.Message, error) {
+	if req, ok := m.Body.(*wrapperspb.StringValue); ok {
+		return s.Greet(p, m, req)
+	}
+	return nil, proc.ErrType
+}
+
+func HandleGreeterMessage(_ GreeterHandler, p *proc.Process[proto.Message], m proc.Msg[proto.Message]) error {
+	p.Log().Warn("greeter: dropped a message that is not one of its sends", "from", m.From, "type", proto.MessageName(m.Body))
+	return nil
+}
+
+// greeter implements the contract, and nothing else.
+type greeter struct{}
+
+func (greeter) Greet(_ *proc.Process[proto.Message], _ proc.Msg[proto.Message], req *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+	return wrapperspb.String("hello, " + req.GetValue()), nil
+}
+
+// A contract's handler runs as an actor with its dispatch functions, and
+// writes no HandleCall or HandleMessage of its own.
+func ExampleServe() {
+	ctx := context.Background()
+	node, stop := newNode()
+	defer stop()
+
+	var h GreeterHandler = greeter{}
+	addr, err := node.Spawn(actor.Serve(h, HandleGreeterCall, HandleGreeterMessage))
+	if err != nil {
+		panic(err)
+	}
+	r, err := addr.Call[*wrapperspb.StringValue](ctx, node, wrapperspb.String("world"))
+	fmt.Println(r.GetValue(), err)
+	// Output: hello, world <nil>
+}

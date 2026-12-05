@@ -15,7 +15,7 @@ that is settled moves into the decisions table, and a phase's step that
 changes is changed there first.
 
 The package: `actor.go` (`Handler` and the optional interfaces, `CallsOnly`,
-`Run`, `ErrStop`, `ErrNoReply`), `supervisor.go` (`Spec`, `ChildSpec` and
+`Run`, `Serve`, `ErrStop`, `ErrNoReply`), `supervisor.go` (`Spec`, `ChildSpec` and
 its constructors, `Factory`, `Supervise`, `StartChild`, `StartChildFrom`,
 `StopChild`, `Children`, and the supervisor's loop: restarts, stops, waits),
 `workers.go` (`Workers`, `ReplyLater`). `proto/braid/actor/v1` is what
@@ -116,7 +116,9 @@ goes on. `ErrStop` ends it normally, replying first from a call;
 warning, what is sent without a call. `Terminate` runs however the actor
 ends, a panic (which then goes on) and `runtime.Goexit` included. An
 `Exited` from its parent, when it traps exits, ends it with the parent's
-reason.
+reason. `Serve(h, call, message)` is the same loop, `loop`, for a
+contract's handler from protoc-gen-braid: calls go to `call`, what is sent
+to `message`, and the optional interfaces are found on `h`.
 
 **Workers.** `Workers.ReplyLater`, from `HandleCall`, answers the call from a
 worker process linked to the actor (`LinkParent`), at most n at once, while

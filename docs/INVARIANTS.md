@@ -36,6 +36,7 @@ test named was written or extended then, and fails with the edit.
 - [I19](#i19-workers-bound-what-runs-beside-the-actor): Workers bound what runs beside the actor
 - [I20](#i20-only-a-childs-current-monitor-reports-its-exit): Only a child's current monitor reports its exit
 - [I21](#i21-a-child-is-registered-under-the-name-its-spec-has-when-it-starts): A child is registered under the name its spec has when it starts
+- [I22](#i22-serve-runs-a-contracts-handler-as-run-runs-a-handler): Serve runs a contract's handler as Run runs a Handler
 
 ## I01 The strategy says which children restart
 
@@ -337,7 +338,7 @@ reply, and the actor goes on. `ErrStop` ends it normally, replying first
 from a call. `Terminate` runs however the actor ends, a panic included, but
 not after `Init` fails. `Child` builds a fresh handler for each start.
 
-- **Enforced by:** `Run`, `Child`
+- **Enforced by:** `loop`, under `Run` and `Serve`; `Child`
 - **Guards:** TestRunLifecycle, TestRunExits, TestInitFailureSkipsTerminate,
   TestChildHandlerIsFreshOnRestart
 - **Broken on purpose:** `HandleCall`'s error ended the actor:
@@ -353,7 +354,7 @@ not after `Init` fails. `Child` builds a fresh handler for each start.
 An actor that traps exits and gets an `Exited` from its parent ends with
 the parent's reason, as a process that does not trap exits would.
 
-- **Enforced by:** `Run`
+- **Enforced by:** `loop`
 - **Guards:** TestExitFromParentEndsTheActor
 - **Broken on purpose:** the parent's `Exited` went to `HandleExited` as
   any other: TestExitFromParentEndsTheActor.
@@ -424,6 +425,24 @@ its options hold. The names I08, I10 and I14 speak of are these.
   alone: TestARenamedSpecRegistersItsNewName. `childOpts` put the child's
   options last, so a `proc.WithName` among them won: nothing failed, and
   TestARenamedSpecRegistersItsNewName was extended.
+
+## I22 Serve runs a contract's handler as Run runs a Handler
+
+`Serve(h, call, message)` hands a call to `call` and a message sent
+without one to `message`, each given `h`, and finds `Init`, `Terminate`,
+`HandleDown` and `HandleExited` on `h`, as `Run` does; `h`'s own
+`HandleCall` and `HandleMessage` are not called. The rest of the loop is
+`Run`'s (I16, I17).
+
+- **Enforced by:** `Serve`, `served`, `loop`, which finds the optional
+  interfaces on the `h` it is given
+- **Guards:** TestServe
+- **Broken on purpose:** `Serve` gave `loop` no calls: TestServe. `loop`
+  found the optional interfaces on what takes the messages, `served`, not
+  on `h`, all four at once and each of them alone: TestServe, which was
+  extended to trap exits when `HandleExited` alone failed nothing. `loop`
+  handed a message to `h`'s own `HandleMessage` when it had one:
+  TestServe.
 
 ## What this map leaves open
 

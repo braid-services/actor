@@ -85,6 +85,20 @@ that embeds `CallsOnly` but has no `HandleCall`, which is what passing a
 value whose `HandleCall` has a pointer receiver gives: the actor would
 otherwise answer every call with an error.
 
+`Serve(h, call, message)` is the loop for the handler of a contract, which
+protoc-gen-braid writes from a protobuf service: an interface with a
+method per rpc, and `Handle<S>Call` and `Handle<S>Message`, which hand a
+message to the method its type is for. The generated `Run<S>` and
+`<S>Child` run the handler through `Serve`, so a process declared in proto
+is an actor with no wiring by hand (I22). The handler would otherwise write
+a `HandleCall` and a `HandleMessage`, a line each handing to those
+functions: generated code cannot add methods to the application's type,
+and a generated wrapper that had them would hide the handler's own `Init`,
+`Terminate`, `HandleDown` and `HandleExited` from `Run`'s type assertions.
+So the loop takes the dispatch as two functions and looks for the other
+interfaces on `h`; `h`'s own `HandleCall` and `HandleMessage`, if it has
+them, are not called, as the contract's dispatch is the actor's.
+
 ## Supervisors
 
 `Supervise(n, Spec)` starts a supervisor process and its children, in order,
