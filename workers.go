@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"google.golang.org/protobuf/proto"
 
@@ -50,10 +51,10 @@ func NewWorkers(n int) *Workers {
 }
 
 // Label returns Workers whose processes are labelled label ("" is "reply"),
-// the key the Inspector and metrics tell them apart by; w is unchanged. The
-// two share their n places: the bound counts every label. A label is a
-// metrics key, so it comes from a small set, a tool's name, say, never
-// from what a caller sends.
+// the key Node.Processes, profiles and metrics tell them apart by; w is
+// unchanged. The two share their n places: the bound counts every label. A
+// label is a metrics key, so it comes from a small set, a tool's name, say,
+// never from what a caller sends.
 func (w *Workers) Label(label string) *Workers {
 	w.made()
 	return &Workers{slots: w.slots, label: cmp.Or(label, "reply")}
@@ -66,24 +67,27 @@ func (w *Workers) made() {
 	}
 }
 
-// ReplyLater answers the call m with what fn returns, from a worker process
-// spawned by p and linked to it. fn gets the worker, to send and call from,
-// and m's context (see proc.Msg.Context), which also ends when p does;
-// a caller that cancels with no deadline is not seen. A goroutine cannot be
-// killed: a fn that does not watch ctx runs on after p, holding its place.
-// The actor carries on at once, so fn must not touch the actor's state, only
-// what nothing changes: a copy, or a value replaced, never modified.
+// ReplyLater answers the call m with what fn returns, as HandleCall's
+// response and error would be, from a worker process spawned by p and linked
+// to it. fn gets the worker, to send and call from, and m's context (see
+// proc.Msg.Context), which also ends when p does; a caller that cancels with
+// no deadline is not seen. A goroutine cannot be killed: a fn that does not
+// watch ctx runs on after p, holding its place. The actor carries on at
+// once, so fn must not touch the actor's state, only what nothing changes: a
+// copy, or a value replaced, never modified.
 //
-// fn's response and error are the reply, as HandleCall's are.
+// HandleCall returns what ReplyLater returns, which answers the call unless
+// it is ErrNoReply:
+//   - ErrNoReply once a worker has m;
+//   - ErrWorkersBusy, without running fn, while n workers are answering;
+//   - the error spawning the worker.
 //
-// HandleCall returns what ReplyLater returns, and the caller is answered
-// with it unless it is ErrNoReply: that once a worker has m;
-// ErrWorkersBusy, without running fn, while n workers are answering; or the
-// error spawning the worker. A worker's place is free before its answer is
-// sent, so a caller that has the answer finds it free. A panic in fn
-// answers m with "panic: …" and then ends the worker as panics do; the
-// actor carries on. For a message that is not a call it is
-// proc.ErrNotCall. It panics for Workers not made by NewWorkers.
+// For a message that is not a call, ReplyLater returns proc.ErrNotCall,
+// which ends an actor whose HandleMessage returns it. A worker's place is
+// free before its answer is sent, so a caller that has the answer finds it
+// free. A panic in fn answers m with "panic: …", then ends the worker as
+// panics do; the actor carries on. ReplyLater panics for Workers not made by
+// NewWorkers.
 func (w *Workers) ReplyLater[M, R proto.Message](p *proc.Process[M], m proc.Msg[M], fn func(ctx context.Context, wp *proc.Process[proto.Message]) (R, error)) error {
 	w.made()
 	if !m.IsCall() {
@@ -94,30 +98,27 @@ func (w *Workers) ReplyLater[M, R proto.Message](p *proc.Process[M], m proc.Msg[
 	default:
 		return ErrWorkersBusy
 	}
-	spawned := false
+	// The place is given back once: by the worker as it answers, or here when
+	// the spawn fails, or panics, which it may do before proc has started the
+	// worker or after, in a hook.
+	free := sync.OnceFunc(func() { <-w.slots })
 	defer func() {
-		if !spawned {
-			<-w.slots
+		if r := recover(); r != nil {
+			free()
+			panic(r)
 		}
 	}()
 	_, err := p.Spawn(func(wp *proc.Process[proto.Message]) error {
-		answered := false
 		answer := func(resp proto.Message, err error) {
-			answered = true
-			<-w.slots
-			_ = m.Reply(resp, err)
+			free()
+			_ = m.Reply(resp, err) // a call is answered once: a later Reply is dropped
 		}
 		defer func() {
-			if answered {
-				return
+			if r := recover(); r != nil {
+				answer(nil, fmt.Errorf("panic: %v", r))
+				panic(r)
 			}
-			r := recover()
-			if r == nil { // runtime.Goexit
-				answer(nil, errNoAnswer)
-				return
-			}
-			answer(nil, fmt.Errorf("panic: %v", r))
-			panic(r)
+			answer(nil, errNoAnswer) // after runtime.Goexit; nothing once fn has answered
 		}()
 		ctx, cancel := m.Context(wp.Context())
 		defer cancel()
@@ -125,9 +126,9 @@ func (w *Workers) ReplyLater[M, R proto.Message](p *proc.Process[M], m proc.Msg[
 		return nil
 	}, proc.WithLabel(w.label), proc.LinkParent())
 	if err != nil {
+		free()
 		return err
 	}
-	spawned = true
 	return ErrNoReply
 }
 

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -303,6 +305,72 @@ func TestReplyLaterSpawnFails(t *testing.T) {
 			t.Fatalf("a call on b: %v, %v", p, err)
 		}
 	})
+}
+
+// panicOnSpawn's OnSpawn panics for the first process it sees of label.
+type panicOnSpawn struct {
+	proc.NopHooks
+	label string
+	done  atomic.Bool
+}
+
+func (h *panicOnSpawn) OnSpawn(i proc.Info) {
+	if i.Label == h.label && h.done.CompareAndSwap(false, true) {
+		panic("a hook panics")
+	}
+}
+
+// panicOnAttr's WithAttrs panics for the first logger given label=reply,
+// which proc builds for a worker before it registers it.
+type panicOnAttr struct {
+	slog.Handler
+	done atomic.Bool
+}
+
+func (h *panicOnAttr) WithAttrs(as []slog.Attr) slog.Handler {
+	for _, a := range as {
+		if a.Key == "label" && a.Value.String() == "reply" && h.done.CompareAndSwap(false, true) {
+			panic("a log handler panics")
+		}
+	}
+	return h
+}
+
+// A spawn that panics gives the worker's place back once, whether proc had
+// started the worker, as when a hook panics, or not, as when the logger
+// panics while proc builds it: a later call through the same Workers is
+// answered, and no worker is left.
+// Guards I19.
+func TestReplyLaterSpawnPanics(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []proctest.Option
+	}{
+		{"after the start, in a hook", []proctest.Option{proctest.WithHooks(&panicOnSpawn{label: "reply"}), proctest.WithLogger(slog.New(slog.DiscardHandler))}},
+		{"before the start, in the logger", []proctest.Option{proctest.WithLogger(slog.New(&panicOnAttr{Handler: slog.DiscardHandler}))}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				n := proctest.NewWith(t, tc.opts, "a").Node("a")
+				pong := func(_ context.Context, _ *proc.Process[proto.Message], v int64) (*testpb.Pong, error) {
+					return &testpb.Pong{N: v}, nil
+				}
+				w := actor.NewWorkers(1)
+				first := spawnReports(t, n, &reports{w: w, fn: pong})
+				_, _ = first.Call[*testpb.Pong](t.Context(), n, &testpb.Ping{N: 1}) // the actor panics with the spawn
+				synctest.Wait()
+				second := spawnReports(t, n, &reports{w: w, fn: pong})
+				if p, err := second.Call[*testpb.Pong](t.Context(), n, &testpb.Ping{N: 2}); err != nil || p.GetN() != 2 {
+					t.Fatalf("a call after the spawn panicked: %v, %v", p, err)
+				}
+				// The worker that answered exits; the second actor is all that is left.
+				synctest.Wait()
+				if info := n.Processes(); len(info) != 1 {
+					t.Fatalf("left running: %+v", info)
+				}
+			})
+		})
+	}
 }
 
 func TestReplyLaterNotACall(t *testing.T) {

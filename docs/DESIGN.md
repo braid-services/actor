@@ -253,11 +253,11 @@ twice.
 
 Workers are processes, not goroutines: linked to the actor, so they are told
 to exit with it, and a function that watches its context ends then; seen by
-the Inspector and by metrics under their label; and their panics are proc's
-to report, after the call is answered "panic: …". A worker's place is free
-before its answer goes, so a caller that has the answer finds the place
-free. `Label` is for metrics and the Inspector: answers of different kinds,
-a tool's name say, are told apart by their label while sharing one bound.
+`Node.Processes`, profiles and metrics under their label; and their panics
+are proc's to report, after the call is answered "panic: …". A worker's
+place is free before its answer goes, so a caller that has the answer finds
+the place free. `Label` is for those listings: answers of different kinds, a
+tool's name say, are told apart by their label while sharing one bound.
 
 ## What was left out
 

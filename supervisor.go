@@ -141,8 +141,8 @@ func (c ChildSpec) WithSignificant(significant bool) ChildSpec {
 	return c
 }
 
-// ChildFunc is a child that runs fn, registered under its Name, name unless
-// changed, when that is not empty. opts are for the child: a proc.WithName
+// ChildFunc is a child that runs fn, registered under the spec's Name, if
+// it is not empty, when it starts. opts are for the child: a proc.WithName
 // among them is overridden, and proc.LinkChild is not one of them.
 func ChildFunc[M proto.Message](name string, fn func(*proc.Process[M]) error, opts ...proc.SpawnOption) ChildSpec {
 	return ChildSpec{Name: name, start: func(sup *proc.Process[proto.Message], name string) (proc.PID, proc.Ref, error) {
@@ -193,12 +193,12 @@ type Spec struct {
 	// Within defaults to 5s.
 	Within time.Duration
 	// Shutdown is how long a worker child has to exit once told to, unless
-	// its ChildSpec says otherwise; a child supervisor waits for its
-	// subtree. Default 5s, or Infinity. proc cannot kill a goroutine: a
-	// child that outlives its Shutdown is reported and left behind, and a
-	// named one keeps its name until it exits. The supervisor starts it
-	// again, or ends, only once it has, so that nothing started under that
-	// name meets it.
+	// its ChildSpec says otherwise: 5s if zero. A child supervisor has
+	// Infinity unless its ChildSpec says otherwise. proc cannot kill a
+	// goroutine, so a child that outlives its Shutdown is reported and left
+	// behind. One that is named, or a supervisor, is kept until it exits:
+	// nothing starts under its name meanwhile, and a restart that reaches
+	// it, or the supervisor's own end, waits for it.
 	Shutdown time.Duration
 	// AutoShutdown says whether the supervisor ends itself when its
 	// significant children end.
@@ -208,10 +208,7 @@ type Spec struct {
 	Children []ChildSpec
 	// Factories are the children StartChildFrom can ask the supervisor for,
 	// from any node, by name: each builds a child spec from an argument that
-	// crossed the wire, with Go functions and dependencies of this node. They
-	// are part of the Spec so that what a supervisor can be asked to start is
-	// declared where what it starts is, and outlasts restarts of either node
-	// as the Spec does.
+	// crossed the wire, with Go functions and dependencies of this node.
 	Factories map[string]Factory
 }
 
@@ -358,17 +355,21 @@ var (
 // with an empty Name, are how a supervisor keeps a pool of workers, each
 // started as it is needed.
 //
-// If sup has a child of spec's name running already, StartChild starts
-// nothing and returns that child's PID with ErrAlreadyStarted, so a caller
-// that means to start a named child unless it runs takes the PID either
-// way. A child of that name that has exited, and whose exit sup has yet to
-// handle, is waited for: sup restarts it, which is then the child that
-// runs, or forgets it, if StartChild added it, and starts spec. A child of
-// sup's Spec that has ended for good keeps its name, and spec is refused,
-// as a second child of the name. While sup's restart waits for an old
-// process to exit, and while an old process of a child StartChild added
-// holds its name past its Shutdown, the call is answered ErrBusy, to make
-// again once that process has exited.
+// When sup has a child of spec's name already, that child decides:
+//   - running: nothing starts, and StartChild returns the child's PID with
+//     ErrAlreadyStarted, so a caller that means to start a named child
+//     unless it runs takes the PID either way;
+//   - exited, its exit not yet handled: the call waits until sup has
+//     handled it, which restarts the child, forgets it or leaves it ended,
+//     and is then answered as this list says;
+//   - added by StartChild, or stopped by StopChild, with an old process
+//     that holds the name past its Shutdown: ErrBusy, to make again once
+//     that process has exited;
+//   - of sup's Spec, and ended for good: spec is refused, as a second child
+//     of the name.
+//
+// While a restart of sup's waits for an old process to exit, a StartChild
+// that would add a child is answered ErrBusy.
 //
 // The spec is checked as in Spec, and a child that fails to start is an
 // error, which sup does not count as a restart. sup's errors come back as
@@ -406,10 +407,9 @@ var ErrAlreadyStarted = errors.New("actor: a child of that name is running alrea
 // StartChildFrom asks the supervisor sup, which may run on another node, to
 // start the child its factory named factory builds from arg (see
 // Spec.Factories), after the children sup has already, and returns once the
-// child has started. It is StartChild for a caller that cannot hand sup a
-// spec, Go functions that no message carries: arg is data, and the factory,
-// on sup's node, turns it into a spec there. The child is sup's as one
-// StartChild added is, forgotten once it ends for good.
+// child has started. It is StartChild for a caller on any node: arg is
+// data, which the factory, on sup's node, turns into a spec. The child is
+// sup's as one StartChild added is, forgotten once it ends for good.
 //
 // StartChildFrom places no watch. A caller that is to hear of the child's
 // exit monitors the PID it returns, or links to it, as with any process: a
@@ -417,12 +417,11 @@ var ErrAlreadyStarted = errors.New("actor: a child of that name is running alrea
 // an exit signal, with noproc, not its reason. sup itself watches the child
 // from before it runs, and restarts it as its spec says.
 //
-// As with StartChild, a child of the spec's name that runs already is not
-// started again: StartChildFrom returns its PID with ErrAlreadyStarted. So
-// when an answer is lost, a link that broke or a ctx that ended, a named
-// child may have started unknown to the caller, and starting it again finds
-// it. An anonymous child has no name to be found by: sup lists it
-// (Children), and it runs until it ends.
+// A child of the spec's name is answered as StartChild says. So when an
+// answer is lost, a link that broke or a ctx that ended, a named child may
+// have started unknown to the caller, and starting it again finds it. An
+// anonymous child has no name to be found by: sup lists it (Children), and
+// it runs until it ends.
 //
 //	pid, err := actor.StartChildFrom(p.Context(), p, sup, "peer", &roomspb.Join{Peer: id})
 //	switch {
@@ -482,10 +481,9 @@ type ChildInfo struct {
 // end for good. It reports them as sup knows them when it answers, so a
 // child that has just exited may still be listed as running until sup has
 // handled its exit, and the list is out of date as soon as it is taken: to
-// start a named child unless it runs, call StartChild, which answers
-// ErrAlreadyStarted with the running child's PID. sup may run on another
-// node. from is who asks, as for StartChild; from a process, pass
-// p.Context() as StartChild says.
+// start a named child unless it runs, call StartChild rather than look here
+// first. sup may run on another node. from is who asks, as for StartChild;
+// from a process, pass p.Context() as StartChild says.
 func Children(ctx context.Context, from proc.Caller, sup proc.Target) ([]ChildInfo, error) {
 	r, err := proc.AddrOf[proto.Message](sup).Call[*actorv1.Children](ctx, from, &actorv1.Control{Op: &actorv1.Control_WhichChildren{WhichChildren: &emptypb.Empty{}}})
 	if err != nil {
@@ -522,6 +520,9 @@ type kid struct {
 }
 
 func (k *kid) name() string { return cmp.Or(k.spec.Name, k.pid.String()) }
+
+// over reports whether k, a child StartChild added, will not run again.
+func (k *kid) over() bool { return k.dynamic && !k.running && !k.pending }
 
 // supervisor state is touched only by its own process's goroutine,
 // including inspect, which proc runs inside Receive.
@@ -614,23 +615,25 @@ func (s *supervisor) drain(busy bool) {
 	}
 	if busy {
 		s.saved = slices.DeleteFunc(s.saved, func(m proc.Msg[proto.Message]) bool {
-			if m.IsCall() {
-				_ = m.Reply(nil, ErrBusy)
+			if !m.IsCall() {
+				return false
 			}
-			return m.IsCall()
+			_ = m.Reply(nil, ErrBusy)
+			return true
 		})
 	}
 }
 
-// busyAfter is how long a wait for a child goes before the supervisor
-// answers the calls it holds with ErrBusy.
+// busyAfter, 100ms, is how long a wait for a child goes before the
+// supervisor answers the calls it holds with ErrBusy. ErrBusy's doc gives
+// the value: change the two together.
 const busyAfter = 100 * time.Millisecond
 
 // ErrBusy is what a supervisor answers when a child's old process has yet
 // to exit: a StartChild while a restart waits for one, or of a name one
 // holds past its Shutdown, and any call, StartChild, StopChild and Children
-// included, once the supervisor has waited past busyAfter for a child to
-// exit. Try again.
+// included, once the supervisor has waited 100ms for a child to exit. Try
+// again.
 var ErrBusy = errors.New("actor: the supervisor is waiting for a child to exit; try again")
 
 func (s *supervisor) start(k *kid) error {
@@ -688,20 +691,15 @@ func (s *supervisor) build(r *actorv1.StartFrom) (ChildSpec, error) {
 	return f.build(arg)
 }
 
-// startChild answers the StartChild or StartChildFrom call m for spec. A
-// child of spec's name that runs is the answer. One that has exited, and
-// whose Down the supervisor has yet to handle, is not: the call is held,
-// and answered afresh after each Down the supervisor handles and each
-// StopChild that forgets a child, held again while that is still so. The
-// child's Down comes, since the supervisor monitors every child that runs,
-// and by then it has been restarted or forgotten; unless StopChild forgot
-// it, taking the monitor back. A call for the name of a child StartChild
-// added whose old process holds it past its Shutdown (kid.left) is answered
-// ErrBusy, not held: that process may never exit, and may be the caller.
-// One for a Spec's child left so goes to add, which refuses it while a
-// restart owes the child a start, and for good once it has ended.
+// startChild answers the StartChild or StartChildFrom call m for spec, as
+// StartChild's doc lists. A call for a child whose process has gone, its
+// Down still queued, is held, and answered afresh (answerHeld) after the
+// next Down, or StopChild that forgets a child. A call for a name held past
+// its Shutdown (kid.left) is not held, as that process may never exit and
+// may be the caller: one for a child StartChild added is ErrBusy, and one
+// for a Spec's goes to add, which refuses it.
 func (s *supervisor) startChild(m proc.Msg[proto.Message], spec ChildSpec) {
-	if i := slices.IndexFunc(s.kids, func(k *kid) bool { return spec.Name != "" && k.spec.Name == spec.Name }); i >= 0 {
+	if i := slices.IndexFunc(s.kids, func(k *kid) bool { return k.spec.Name == spec.Name }); spec.Name != "" && i >= 0 {
 		k := s.kids[i]
 		if k.dynamic && !k.left.IsZero() {
 			_ = m.Reply(nil, ErrBusy) // forgotten, or restarted, once it exits
@@ -751,7 +749,7 @@ func (s *supervisor) add(spec ChildSpec) (proc.PID, error) {
 func (s *supervisor) children() *actorv1.Children {
 	out := &actorv1.Children{}
 	for _, k := range s.kids {
-		if k.dynamic && !k.running && !k.pending {
+		if k.over() {
 			continue
 		}
 		c := &actorv1.Child{
@@ -775,7 +773,7 @@ func (s *supervisor) stopChild(pid proc.PID) error {
 			s.stop(k)
 			if k.left.IsZero() {
 				s.kids = slices.Delete(s.kids, i, i+1)
-				s.answerHeld() // its monitor is taken back: no Down of it comes, but one queued already, which matches no kid
+				s.answerHeld() // what waited for its Down: with the monitor gone, none may come
 			} else {
 				// Kept until it has exited, which the supervisor's end
 				// waits for, then forgotten.
@@ -818,7 +816,7 @@ func (s *supervisor) significantLeft() bool {
 // forget drops the children StartChild added that will not run again, once
 // no process of theirs is left.
 func (s *supervisor) forget() {
-	s.kids = slices.DeleteFunc(s.kids, func(k *kid) bool { return k.dynamic && !k.running && !k.pending && k.left.IsZero() })
+	s.kids = slices.DeleteFunc(s.kids, func(k *kid) bool { return k.over() && k.left.IsZero() })
 }
 
 func restartable(r Restart, reason string) bool {

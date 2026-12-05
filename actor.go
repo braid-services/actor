@@ -77,7 +77,8 @@ type DownHandler[M proto.Message] interface {
 // actor traps exits (p.SetTrapExit(true), in Init, say). Without it, those
 // Exiteds are ignored. One from the actor's parent ends the actor all the
 // same, with the parent's reason, as it ends a gen_server: an actor spawned
-// with proc.LinkParent never outlives its parent.
+// with proc.LinkParent ends with its parent once it takes the parent's
+// Exited, after the messages queued before it.
 type ExitedHandler[M proto.Message] interface {
 	HandleExited(p *proc.Process[M], e proc.Exited) error
 }

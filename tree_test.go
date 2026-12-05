@@ -950,6 +950,32 @@ func TestAnonymousChildSupervisorOutlivesItsShutdown(t *testing.T) {
 	})
 }
 
+// A child that exits while its supervisor waits past 100ms for another is
+// restarted after the wait: what the wait takes that is not a call is
+// handled then, not dropped with the calls answered ErrBusy.
+// Guards I09.
+func TestADownDuringALongWaitIsHandledAfter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := proctest.New(t, "a").Node("a")
+		sup, err := actor.Supervise(n, actor.Spec{Children: []actor.ChildSpec{
+			actor.ChildFunc("slow", draining(300*time.Millisecond)),
+			actor.ChildFunc("crasher", worker),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		slow, crasher := pidOf(t, n, "slow"), pidOf(t, n, "crasher")
+		stopped := make(chan error, 1)
+		go func() { stopped <- actor.StopChild(context.Background(), n, sup, slow) }()
+		time.Sleep(200 * time.Millisecond) // the supervisor has waited for slow past 100ms
+		send(t, n, "crasher", -1)
+		if err := within(t, stopped); err != nil {
+			t.Fatal(err)
+		}
+		restarted(t, n, "crasher", crasher)
+	})
+}
+
 // Calls that come while a supervisor stops a child quickly are answered
 // once it has, not refused.
 // Guards I09.

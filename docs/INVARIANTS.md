@@ -183,7 +183,8 @@ registry, its name free (proc's I34).
   TestStuckChildInASubtree, TestAnonymousChildSupervisorOutlivesItsShutdown,
   TestAStoppedChildStillExitingIsWaitedFor,
   TestStartChildOfANameAnOldProcessHolds
-- **Broken on purpose:** `resume` did not wait: TestRestartWaitsForAStuckChild,
+- **Broken on purpose:** `resume` did not wait:
+  TestRestartWaitsForAStuckChild,
   TestAnonymousChildSupervisorOutlivesItsShutdown and 2 others. `stopAll`
   did not wait: TestStuckChildInASubtree,
   TestAnonymousChildSupervisorOutlivesItsShutdown,
@@ -197,26 +198,29 @@ registry, its name free (proc's I34).
   TestAStoppedChildStillExitingIsWaitedFor was written. A `StartChild` of
   the name went to `add`, which refused it as a second child of the name, or
   with its own "try again" while a restart waited: nothing failed, and
-  TestStartChildOfANameAnOldProcessHolds was written. `ErrBusy` answered
-  the name of a `Spec`'s child that had ended for good too:
+  TestStartChildOfANameAnOldProcessHolds was written. `ErrBusy` answered the
+  name of a `Spec`'s child that had ended for good too:
   TestStartChildOfANameAnOldProcessHolds.
 
 ## I09 A supervisor waiting for a child holds no caller for long
 
 While it waits for a child to exit, a supervisor takes what is queued, to
 handle after the wait. Once the wait has lasted `busyAfter` (100ms), and
-not before, it answers the calls among it with `ErrBusy`: a child that
-calls its supervisor as it exits holds up no chain of supervisors, and a
-quick stop answers every call.
+not before, it answers the calls among it with `ErrBusy`, and keeps the
+rest: a child that calls its supervisor as it exits holds up no chain of
+supervisors, a quick stop answers every call, and a child's exit during a
+long wait is handled after it.
 
 - **Enforced by:** `await`, `drain`
 - **Guards:** TestChildCallingItsSupervisorWhileItExits,
-  TestCallsDuringAQuickStop
+  TestCallsDuringAQuickStop, TestADownDuringALongWaitIsHandledAfter
 - **Broken on purpose:** `drain` never answered `ErrBusy`:
   TestChildCallingItsSupervisorWhileItExits. It did at once:
   TestCallsDuringAQuickStop, TestChildCallingItsSupervisorWhileItExits.
   `await` did not drain:
-  TestChildCallingItsSupervisorWhileItExits.
+  TestChildCallingItsSupervisorWhileItExits. `drain` dropped what was not
+  a call once busy: nothing failed, and
+  TestADownDuringALongWaitIsHandledAfter, written for it, fails.
 
 ## I10 A start of a name whose child has gone waits for its Down
 
@@ -248,9 +252,9 @@ one a group restart stops for good, and one `StopChild` stops, whatever its
 to start is never added.
 
 - **Enforced by:** `forget`, `stopChild`, `add`
-- **Guards:** TestStartAndStopChild, TestGroupRestartForgetsTemporaryChildren,
-  TestStopAStuckChild, TestStartChildRefusals,
-  TestStartChildThatFailsStartsNothing
+- **Guards:** TestStartAndStopChild,
+  TestGroupRestartForgetsTemporaryChildren, TestStopAStuckChild,
+  TestStartChildRefusals, TestStartChildThatFailsStartsNothing
 - **Broken on purpose:** nothing was forgotten: TestStartAndStopChild,
   TestGroupRestartForgetsTemporaryChildren, TestStopAStuckChild and 3
   others. `StopChild` kept the child: TestStartAndStopChild,
@@ -277,7 +281,8 @@ restart owes a start. One that `StopChild` stops ends nothing, nor one that
 is restarted.
 
 - **Enforced by:** `exited`, `significantLeft`
-- **Guards:** TestSignificantChildren, TestSignificantChildrenAddedOrStopped,
+- **Guards:** TestSignificantChildren,
+  TestSignificantChildrenAddedOrStopped,
   TestAllSignificantCountsAChildDueToRestart
 - **Broken on purpose:** `AnySignificant` waited for every significant
   child: nothing failed; TestSignificantChildren's case gained a second
@@ -321,8 +326,9 @@ the caller watches the PID it is answered with, if it means to.
   TestStartChildFromRefusals. `startCall` answered the zero PID:
   TestStartChildFrom, TestStartChildFromOfAChildThatExitsAtOnce,
   TestStartChildFromOfASupervisor and 10 others, each run alone; the package
-  hung. `StartChildFrom` monitored the child from a process: TestStartChildFrom,
-  TestStartChildFromOfAChildThatExitsAtOnce, TestStartChildFromOfASupervisor.
+  hung. `StartChildFrom` monitored the child from a process:
+  TestStartChildFrom, TestStartChildFromOfAChildThatExitsAtOnce,
+  TestStartChildFromOfASupervisor.
 
 ## I16 The handler loop ends only as its handler says
 
@@ -369,18 +375,24 @@ and goes on. `Run` panics for a `CallsOnly` handler without `HandleCall`.
 `Workers`, and past that answers `ErrWorkersBusy` at once, never waiting:
 waiting would hold up the actor, and deadlock it when a worker calls it
 back. A worker is linked to its actor. A panic in fn answers the call
-"panic: …". A worker that cannot be spawned gives its place back.
+"panic: …". A worker that cannot be spawned gives its place back, and so
+does a spawn that panics, once, whether proc had started the worker, which
+then gives nothing back, or not.
 
 - **Enforced by:** `Workers.ReplyLater`
 - **Guards:** TestReplyLaterAnswersBesideTheActor, TestWorkersLabel,
   TestReplyLaterPanic, TestReplyLaterEndsWithTheActor,
-  TestReplyLaterSpawnFails
+  TestReplyLaterSpawnFails, TestReplyLaterSpawnPanics
 - **Broken on purpose:** `ReplyLater` waited for a place:
   TestReplyLaterAnswersBesideTheActor, TestWorkersLabel hung. A panic
   answered nothing: TestReplyLaterPanic hung. Workers were not linked:
   TestReplyLaterEndsWithTheActor. A failed spawn kept its place: nothing
   failed; TestReplyLaterSpawnFails gained an actor of another node sharing
-  the `Workers`.
+  the `Workers`. The place was given back in a `defer` whenever the spawn
+  did not return, and so twice when a hook's panic left the worker running:
+  nothing failed, and TestReplyLaterSpawnPanics, written for it, hangs. It
+  was given back only on the spawn's error, and so never when the logger
+  panicked before the worker started: TestReplyLaterSpawnPanics.
 
 ## I20 Only a child's current monitor reports its exit
 
