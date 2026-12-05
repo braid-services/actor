@@ -25,6 +25,9 @@ and `CHANGES.md` are written. What is left is the release, after proc's
 
 ## Decisions
 
+proc's decisions cited here (D16, D17, D19) are in its `PLAN.md`, which
+its v0.1.0 deleted: read it at proc's `c0f9da2`.
+
 | # | Decision | Consequence |
 |---|---|---|
 | D1 | Module `braid.services/actor`, package `actor`; the repository is github.com/braid-services/actor, and braid.services serves the import path | The site's `src/modules.ts` lists the module, as a prerelease until v0.1.0 |
