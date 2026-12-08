@@ -483,10 +483,10 @@ type ChildInfo struct {
 // child that has just exited may still be listed as running until sup has
 // handled its exit, and the list is out of date as soon as it is taken: to
 // start a named child unless it runs, call StartChild rather than look here
-// first. sup handles its mailbox in order, a child's exit included, so a
-// call made once sup has the exit is answered after sup restarted the
-// child; it has it once proc's Node.Wait on the child returns. sup may run
-// on another node. from is who asks, as for StartChild; from a handler,
+// first. sup answers once it has handled the exit of every running child
+// whose process has gone, restarting it as its spec says: so once proc's
+// Node.Wait on a child returns, Children lists what replaced it. sup may
+// run on another node. from is who asks, as for StartChild; from a handler,
 // pass its ctx as StartChild says.
 func Children(ctx context.Context, from proc.Caller, sup proc.Target) ([]ChildInfo, error) {
 	r, err := proc.AddrOf[proto.Message](sup).Call[*actorv1.Children](ctx, from, &actorv1.Control{Op: &actorv1.Control_WhichChildren{WhichChildren: &emptypb.Empty{}}})
@@ -536,16 +536,17 @@ type supervisor struct {
 	kids    []*kid
 	history []time.Time               // restarts within the window
 	saved   []proc.Msg[proto.Message] // taken from the mailbox while waiting (see drain)
-	held    []heldStart               // starts of a name whose child has gone (see startChild)
+	held    []heldControl             // calls waiting for a gone child's Down (see startChild, whichChildren)
 	ready   chan error
 	once    sync.Once
 }
 
-// heldStart is a StartChild or StartChildFrom call answerHeld answers
-// afresh.
-type heldStart struct {
-	m    proc.Msg[proto.Message]
-	spec ChildSpec
+// heldControl is a call answerHeld answers afresh: a StartChild or
+// StartChildFrom of spec, or a Children.
+type heldControl struct {
+	m     proc.Msg[proto.Message]
+	spec  ChildSpec
+	which bool // a Children
 }
 
 var errAborted = errors.New("actor: supervisor exited while starting")
@@ -582,12 +583,16 @@ func (s *supervisor) run(p *proc.Process[proto.Message]) error {
 	}
 }
 
-// answerHeld answers afresh the starts held for a child that had gone (see
-// startChild).
+// answerHeld answers afresh the calls held for a child that had gone (see
+// startChild, whichChildren).
 func (s *supervisor) answerHeld() {
 	held := s.held
 	s.held = nil
 	for _, h := range held {
+		if h.which {
+			s.whichChildren(h.m)
+			continue
+		}
 		s.startChild(h.m, h.spec)
 	}
 }
@@ -675,7 +680,7 @@ func (s *supervisor) control(m proc.Msg[proto.Message]) {
 	case *actorv1.Control_Stop:
 		_ = m.Reply(&emptypb.Empty{}, s.stopChild(proc.PIDFromProto(op.Stop)))
 	case *actorv1.Control_WhichChildren:
-		_ = m.Reply(s.children(), nil)
+		s.whichChildren(m)
 	default:
 		_ = m.Reply(nil, errors.New("actor: a supervisor takes no calls but StartChild, StartChildFrom, StopChild and Children"))
 	}
@@ -711,7 +716,7 @@ func (s *supervisor) startChild(m proc.Msg[proto.Message], spec ChildSpec) {
 		}
 		if k.running {
 			if _, alive := s.p.Node().Process(k.pid); !alive {
-				s.held = append(s.held, heldStart{m, spec})
+				s.held = append(s.held, heldControl{m: m, spec: spec})
 				return
 			}
 			_ = m.Reply(&actorv1.Started{Pid: k.pid.Proto(), Already: true}, nil)
@@ -750,6 +755,20 @@ func (s *supervisor) add(spec ChildSpec) (proc.PID, error) {
 
 // children is what Children answers: every child but those StopChild
 // stopped whose process is still exiting (see forget).
+// whichChildren answers a Children call, once the supervisor has handled
+// the exit of every running child whose process has gone (I25).
+func (s *supervisor) whichChildren(m proc.Msg[proto.Message]) {
+	n := s.p.Node()
+	if slices.ContainsFunc(s.kids, func(k *kid) bool {
+		_, alive := n.Process(k.pid)
+		return k.running && !alive
+	}) {
+		s.held = append(s.held, heldControl{m: m, which: true})
+		return
+	}
+	_ = m.Reply(s.children(), nil)
+}
+
 func (s *supervisor) children() *actorv1.Children {
 	out := &actorv1.Children{}
 	for _, k := range s.kids {

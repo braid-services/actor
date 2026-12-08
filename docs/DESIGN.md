@@ -257,12 +257,14 @@ again. A handler that calls `StartChild`, `StopChild` or `Children` passes
 its `ctx`, which ends when its process is told to exit, so a supervisor
 that is stopping it does not wait on a call it cannot give up.
 
-A supervisor handles its mailbox in order, and restarts a child as it
-handles the child's `Down` (I25). So a call made once it has the `Down`
-is answered after the restart, and proc's `Node.Wait` returns only once
-an exiting process's other watchers have its `Down`: a program that waits
-for a child to fail, then calls `Children`, sees the new process, with no
-timer to guess at.
+A supervisor restarts a child as it handles the child's `Down`, and
+answers `Children` only once it has handled the exit of every running
+child whose process has gone (I25), holding the call as it holds a
+`StartChild` of a gone child's name (I10). A process out of the registry
+has a `Down` on its way, its monitor placed before it ran (I06), so the
+hold ends. A program that waits for a child to fail with proc's
+`Node.Wait`, then calls `Children`, sees what replaced it, with no timer
+to guess at.
 
 ### Significant children
 

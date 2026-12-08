@@ -61,9 +61,10 @@ go get braid.services/actor@v0.3.0
 - `Later` and `Pending`, above; `Log(ctx)`, the actor's logger, or
   `slog.Default()` for a context of no process, as a test may give a
   handler.
-- A call to a supervisor made once proc's `Node.Wait` on its child
-  returns is answered after the supervisor has restarted the child (I25):
-  `Children` lists the new process.
+- `Children` answers once the supervisor has handled the exit of every
+  running child whose process has gone (I25): once proc's `Node.Wait` on
+  a child returns, `Children` lists what replaced it, where it could list
+  the gone process as running.
 
 ## v0.2.0 (2026-12-08)
 

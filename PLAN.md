@@ -45,7 +45,7 @@ has it.
 | D14 | proc: `Hooks.OnContext(ctx, md) ctx` runs in `Msg.Context`, after the metadata is in; otel's `Hooks` sets it to extract the span handling the message | In a handler, `tracer.Start(ctx, …)` and any instrumented client called with `ctx` are children of the handling span, without `Extract` |
 | D15 | Versions: proc v0.3.0 adds only, but is minor since `Hooks` gains a field, which its doc reserves for a minor release; otel v0.2.1 adds only; actor v0.3.0 and protoc-gen-braid v0.3.0 break, released together; leader's next release after v0.3.0 (whose notes are on its main, untagged) requires them; cron's first tag, v0.1.0, requires them, its code unchanged | Never tag a version not meant to exist, as the proxy keeps it |
 | D16 | actor: `Run` and `Serve` panic for a method named as an optional interface's that takes a `*proc.Process` first, v0.2's form (I24) | A handler moved by halves, its `Init` still v0.2's, fails at spawn rather than never initializing; an embedded `list.List`'s `Init` is left alone |
-| D17 | proc: an exiting process answers `Node.Wait` after its other watchers (I43); actor: a supervisor restarts a child before it answers a later call (I25) | Getting started waits for the restart with `node.Wait` then `actor.Children`, where it retried on a timer |
+| D17 | actor: `Children` answers once the supervisor has handled the exit of every running child whose process has gone (I25); proc: an exiting process answers `Node.Wait` after its other watchers (I43) | Getting started waits for the restart with `node.Wait` then `actor.Children`, where it retried on a timer |
 
 ## Open questions
 

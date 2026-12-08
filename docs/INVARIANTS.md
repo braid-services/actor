@@ -490,19 +490,25 @@ own, and is left alone. A nil handler is refused by name.
   TestAHandlersOwnMethodIsLeftAlone, on `list.List`'s `Init`.
 
 
-## I25 A call after a child's exit is answered after its restart
+## I25 Children waits for the exit of a gone child
 
-A supervisor handles its mailbox in order, and a child's `Down` restarts
-the child before the supervisor takes its next message: a call made once
-the supervisor has the `Down`, as it has once proc's `Node.Wait` on the
-child returns, is answered after the restart, and `Children` lists the
-new process.
+A supervisor restarts a child as it handles the child's `Down`, before its
+next message, and answers `Children` only once it has handled the exit of
+every running child whose process has gone. So once proc's `Node.Wait` on
+a child returns, with its reason or `ErrNoProc`, the child is out of the
+registry (proc's I34), and `Children` lists what replaced it.
 
 - **Enforced by:** `run` handles a `Down` with `exited` before the next
-  message; `restart` starts the child again (`resume`) before it returns
-- **Guards:** TestACallAfterAChildsExitSeesItRestarted
+  message; `restart` starts the child again (`resume`) before it returns;
+  `whichChildren` holds the call, and `answerHeld` answers it after each
+  `Down`
+- **Guards:** TestACallAfterAChildsExitSeesItRestarted,
+  TestChildrenWaitsForTheDownOfAGoneChild
 - **Broken on purpose:** `restart` returning before `resume`, the child
   left pending: TestACallAfterAChildsExitSeesItRestarted, and others.
+  `whichChildren` answering at once: TestChildrenWaitsForTheDownOfAGoneChild,
+  which lists the gone child's PID as running.
+
 ## What this map leaves open
 
 - A worker's place is free before its answer is sent (`answer` frees it,

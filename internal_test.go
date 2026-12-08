@@ -251,3 +251,52 @@ func TestStartChildWaitsForTheDownOfItsName(t *testing.T) {
 		})
 	}
 }
+
+// A Children that reaches the supervisor after a child has exited, but
+// before its Down, is answered once the Down is handled: it lists the
+// child restarted.
+// Guards I25.
+func TestChildrenWaitsForTheDownOfAGoneChild(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := proctest.New(t, "a").Node("a")
+		room := ChildFunc("room", func(p *proc.Process[proto.Message]) error {
+			if _, err := p.Receive(); err != nil {
+				return err
+			}
+			return errors.New("crash")
+		})
+		sup, err := Supervise(n, Spec{Children: []ChildSpec{room}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, _ := n.Whereis("room")
+
+		// The supervisor is busy starting a child, while a Children waits
+		// behind it, and room exits.
+		gate := make(chan struct{})
+		slow := ChildSpec{start: func(sup *proc.Process[proto.Message], _ string) (proc.PID, proc.Ref, error) {
+			<-gate
+			a, ref, err := sup.SpawnMonitor[proto.Message](func(p *proc.Process[proto.Message]) error {
+				_, err := p.Receive()
+				return err
+			})
+			return a.PID(), ref, err
+		}}
+		go func() { _, _ = StartChild(t.Context(), n, sup, slow) }()
+		synctest.Wait()
+		answered := make(chan []ChildInfo, 1)
+		go func() {
+			kids, _ := Children(t.Context(), n, sup)
+			answered <- kids
+		}()
+		synctest.Wait()
+		_ = proc.AddrOf[proto.Message](first).Send(t.Context(), n, &emptypb.Empty{})
+		synctest.Wait()
+		close(gate)
+
+		kids := <-answered
+		if len(kids) == 0 || kids[0].PID.IsZero() || kids[0].PID == first {
+			t.Fatalf("room was %v; Children answered %+v", first, kids)
+		}
+	})
+}
