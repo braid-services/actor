@@ -57,12 +57,63 @@ easy to get wrong (I16):
   must not end the process that answers everyone;
 - `ErrStop` ends it normally, and from `HandleCall` replies first, so the
   caller that asked it to stop hears back;
-- `ErrNoReply` leaves the call open, for `m.Reply` from any goroutine, or
-  for `Workers.ReplyLater`;
+- `ErrNoReply` leaves the call open, for the `Pending` that `Later(ctx)`
+  returns, answered from any goroutine, or for `Workers.ReplyLater`;
 - `Terminate` runs however the actor ends, a panic (which then goes on, for
   proc to report) and `runtime.Goexit` included, with the exit an `Exit`
   asked for as its error when one did; but not after `Init` fails, as
   nothing was set up.
+
+### A handler takes a context and the message
+
+```go
+func (o *Orders) HandleCall(ctx context.Context, order *orderspb.Order) (proto.Message, error)
+func (c *Counter) Sum(ctx context.Context, n *counterv1.Number) (*counterv1.Total, error) // a contract's
+```
+
+A handler is handed `ctx` and the message's body, as a gRPC server's method
+is handed `ctx` and the request, and a contract's call has the very
+signature protoc-gen-go-grpc writes for the same rpc: a gRPC method's body
+moves into a process unchanged (I23). The process and the `Msg` were
+handed before, and most handlers used neither; none built the message's
+context, so none saw the caller's deadline.
+
+- **The message's context.** `ctx` is `m.Context(p.Context())`: the
+  message's metadata over the actor's, and, for a call, the caller's
+  deadline; it ends when the actor is told to exit. Work started with it
+  stops when nobody waits for it, and carries the trace with no code to
+  copy it. `Init`, `HandleDown` and `HandleExited` are handed the actor's
+  `Context`; `Terminate` that context without its cancel, as it has ended
+  by then whenever the actor was told to exit.
+- **The process is in the context.** proc puts the process in its
+  `Context`, and the sender in the message's: `proc.Self(ctx)` is the actor,
+  for its `Log`, its watches, its spawns and as the `Caller` it sends as,
+  and `proc.Sender(ctx)` the sender. A handler does not take the process's
+  `Receive`, which is the loop's. `Log(ctx)` is the actor's logger, and the
+  default one for a context of no process, so a handler called by a test
+  with any context logs.
+- **A call's context is the handler's own.** It ends when `HandleCall`
+  returns, as an `http.Request`'s does, whether or not its caller set a
+  deadline, so work that leaks past the handler fails the same way in a
+  test and in production. A sent message's context ends with the actor:
+  a cancel for it would lock the process's context for every message, for
+  nothing a sender waits on. What outlives the handler is a `Pending`, or
+  a worker's context.
+- **An answer given later is a `Pending`.** `Later(ctx)` returns the call
+  `ctx` is handling, which `Pending.Reply` answers once, from any
+  goroutine, while `HandleCall` returns `ErrNoReply`; of a context of no
+  call it answers `proc.ErrNotCall`. The call's context holds the `Msg`
+  for it, in one allocation, made only for a call. If the actor exits
+  first, the caller gets `proc.ErrNoProc`, as proc answers the calls a
+  process leaves.
+- **Downs and Exiteds are values.** `Initializer`, `Terminator`,
+  `DownHandler` and `ExitedHandler` lost their type parameter, which only
+  the process used, so a contract's handler embeds none of `M`.
+- **A method of another signature is refused.** The loop finds the
+  optional methods by type assertion, so a handler whose `Init` kept
+  v0.2's signature would compile and never be initialized. `Run` and
+  `Serve` panic for a method named as an optional interface's that does
+  not implement it (I24): a name of the lifecycle is the lifecycle's.
 
 The optional interfaces, `CallHandler`, `DownHandler`, `ExitedHandler`,
 `Initializer` and `Terminator`, are found once, by type assertion, so a
@@ -261,14 +312,19 @@ earn its place.
 
 ## Workers
 
-`Workers.ReplyLater` answers a call from a worker process linked to the
-actor, while the actor goes on with its mailbox: a slow answer holds up
+`Workers.ReplyLater(ctx, fn)` answers the call `ctx` is handling from a
+worker process linked to the actor, while the actor goes on with its
+mailbox: a slow answer holds up
 neither the actor nor the messages behind it. At most n run at once, as
 `NewWorkers(n)` sets, across every `Label` of one `Workers`, and past that
 the call is answered `ErrWorkersBusy` at once (I19): waiting for a place
 would hold up the actor, and deadlock it when a worker calls it back. The
 error says the call was never handled, so making it again cannot run it
 twice.
+
+`fn`'s `ctx` is the call's context over the worker's: the call's metadata
+and deadline, ended when the worker is told to exit, and `proc.Self` of it
+is the worker, to send and call as.
 
 Workers are processes, not goroutines: linked to the actor, so they are told
 to exit with it, and a function that watches its context ends then; seen by

@@ -10,7 +10,7 @@ invariant has no guard, or a guard names none.
 IDs are stable: an invariant that goes keeps its number retired, and a new
 one takes the next.
 
-The breaks were made on 2026-12-05, each edit run with `go test -race` and
+The breaks were made on 2026-12-05 (I23's and I24's on 2026-12-08), each edit run with `go test -race` and
 undone. "Hung" is a test that ran out `-timeout`, or ended in synctest's
 deadlock panic, which stops the package there. Where nothing failed, the
 test named was written or extended then, and fails with the edit.
@@ -37,6 +37,8 @@ test named was written or extended then, and fails with the edit.
 - [I20](#i20-only-a-childs-current-monitor-reports-its-exit): Only a child's current monitor reports its exit
 - [I21](#i21-a-child-is-registered-under-the-name-its-spec-has-when-it-starts): A child is registered under the name its spec has when it starts
 - [I22](#i22-serve-runs-a-contracts-handler-as-run-runs-a-handler): Serve runs a contract's handler as Run runs a Handler
+- [I23](#i23-a-handlers-context-is-its-messages): A handler's context is its message's
+- [I24](#i24-a-handler-method-of-another-signature-is-refused): A handler method of another signature is refused
 
 ## I01 The strategy says which children restart
 
@@ -448,6 +450,39 @@ not taken for no calls.
   call, or a nil `message`, whose actor panicked at its first message:
   nothing failed, and TestServeRefusesANilFunction was written, which
   fails for each.
+
+## I23 A handler's context is its message's
+
+`HandleMessage` and `HandleCall` are handed the message's context over the
+actor's: its sender, its metadata, and a call's deadline; `proc.Self` of it
+is the actor. A call's context ends as `HandleCall` returns. `Init` is handed the actor's `Context`. `Later` of a call's
+context answers that call, and of another context `proc.ErrNotCall`; a call
+kept for later is answered `proc.ErrNoProc` if the actor exits first.
+`Workers.ReplyLater`'s `fn` is handed the call's context over the
+worker's, `proc.Self` of it the worker.
+
+- **Enforced by:** `message`, `call` (its cancel) and `callContext`,
+  `Later`, `Pending.Reply`; `Workers.ReplyLater` (`callOf`)
+- **Guards:** TestAHandlersContextIsItsMessages
+- **Broken on purpose:** `message` handed the actor's `Context`:
+  TestAHandlersContextIsItsMessages. `call` handed the message's context
+  without the call: TestRunLifecycle hung, its call answered later never
+  answered. `ReplyLater` handed `fn` the worker's `Context` alone:
+  TestAHandlersContextIsItsMessages. `call` left the context of a call
+  with no deadline to the actor's end: TestAHandlersContextIsItsMessages.
+
+## I24 A handler method of another signature is refused
+
+`Run` and `Serve` panic for a handler with a method named as one of the
+optional interfaces' (`Init`, `Terminate`, `HandleDown`, `HandleExited`,
+and for `Run` `HandleCall`) whose signature is not the interface's: the
+loop finds them by type assertion, and would never call it, as for a
+method left with v0.2's signature.
+
+- **Enforced by:** `mistyped`, from `Run` and `loop`
+- **Guards:** TestAMistypedMethodPanics
+- **Broken on purpose:** `mistyped` checking nothing:
+  TestAMistypedMethodPanics.
 
 ## What this map leaves open
 

@@ -19,8 +19,8 @@ import (
 // plain handles messages only.
 type plain struct{ seen chan int64 }
 
-func (p plain) HandleMessage(_ *P, m M) error {
-	p.seen <- m.Body.GetN()
+func (p plain) HandleMessage(_ context.Context, ping *testpb.Ping) error {
+	p.seen <- ping.GetN()
 	return nil
 }
 
@@ -153,8 +153,8 @@ type monitoring struct {
 	*counter
 }
 
-func (m *monitoring) Init(p *P) error {
-	p.Monitor(m.target)
+func (m *monitoring) Init(ctx context.Context) error {
+	proc.Self(ctx).Monitor(m.target)
 	return nil
 }
 
@@ -179,16 +179,16 @@ type monitoringPlain struct {
 	target proc.Addr[*testpb.Ping]
 }
 
-func (m *monitoringPlain) Init(p *P) error {
-	p.Monitor(m.target)
+func (m *monitoringPlain) Init(ctx context.Context) error {
+	proc.Self(ctx).Monitor(m.target)
 	return nil
 }
 
 // quoter only answers calls.
 type quoter struct{ actor.CallsOnly[*testpb.Ping] }
 
-func (quoter) HandleCall(_ *P, m M) (proto.Message, error) {
-	return &testpb.Pong{N: m.Body.GetN() + 1}, nil
+func (quoter) HandleCall(_ context.Context, ping *testpb.Ping) (proto.Message, error) {
+	return &testpb.Pong{N: ping.GetN() + 1}, nil
 }
 
 // Guards I18.
@@ -217,7 +217,9 @@ func TestCallsOnly(t *testing.T) {
 // would answer nothing.
 type quoterByValue struct{ actor.CallsOnly[*testpb.Ping] }
 
-func (*quoterByValue) HandleCall(*P, M) (proto.Message, error) { return &testpb.Pong{}, nil }
+func (*quoterByValue) HandleCall(context.Context, *testpb.Ping) (proto.Message, error) {
+	return &testpb.Pong{}, nil
+}
 
 // Guards I18.
 func TestCallsOnlyWithoutHandleCallPanics(t *testing.T) {
@@ -248,13 +250,14 @@ type summer struct {
 	total  int64
 }
 
-func (s *summer) Init(p *P) error {
+func (s *summer) Init(ctx context.Context) error {
+	p := proc.Self(ctx)
 	p.SetTrapExit(true)
 	p.Link(s.linked)
-	return s.monitoring.Init(p)
+	return s.monitoring.Init(ctx)
 }
 
-func (s *summer) HandleExited(_ *P, e proc.Exited) error {
+func (s *summer) HandleExited(_ context.Context, e proc.Exited) error {
 	s.record("exited " + e.Reason)
 	return nil
 }
@@ -262,15 +265,15 @@ func (s *summer) HandleExited(_ *P, e proc.Exited) error {
 func (s *summer) add(n int64) { s.total += n }
 func (s *summer) sum() int64  { return s.total }
 
-func sumCall(a adder, _ *P, m M) (proto.Message, error) {
-	if m.Body.GetN() == -2 {
+func sumCall(a adder, _ context.Context, ping *testpb.Ping) (proto.Message, error) {
+	if ping.GetN() == -2 {
 		return &testpb.Pong{N: a.sum()}, actor.ErrStop
 	}
 	return &testpb.Pong{N: a.sum()}, nil
 }
 
-func sumMessage(a adder, _ *P, m M) error {
-	a.add(m.Body.GetN())
+func sumMessage(a adder, _ context.Context, ping *testpb.Ping) error {
+	a.add(ping.GetN())
 	return nil
 }
 

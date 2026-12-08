@@ -1,6 +1,7 @@
 package actor_test
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"testing/synctest"
@@ -22,7 +23,8 @@ type trapping struct {
 	ended  chan error
 }
 
-func (h *trapping) Init(p *P) error {
+func (h *trapping) Init(ctx context.Context) error {
+	p := proc.Self(ctx)
 	p.SetTrapExit(true)
 	if h.target != nil {
 		p.Link(h.target)
@@ -31,17 +33,17 @@ func (h *trapping) Init(p *P) error {
 	return nil
 }
 
-func (h *trapping) HandleMessage(_ *P, m M) error {
+func (h *trapping) HandleMessage(context.Context, *testpb.Ping) error {
 	h.seen <- "message"
 	return nil
 }
 
-func (h *trapping) Terminate(_ *P, err error) { h.ended <- err }
+func (h *trapping) Terminate(_ context.Context, err error) { h.ended <- err }
 
 // exits adds HandleExited to trapping.
 type exits struct{ *trapping }
 
-func (h exits) HandleExited(_ *P, e proc.Exited) error {
+func (h exits) HandleExited(_ context.Context, e proc.Exited) error {
 	h.seen <- "exit " + e.Reason
 	return nil
 }

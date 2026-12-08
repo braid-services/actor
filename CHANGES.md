@@ -5,6 +5,61 @@ fixed. A change to `braid.actor.v1`, the messages supervisors are called
 with, says whether nodes of the last release and the new one can call each
 other's supervisors.
 
+## v0.3.0 (unreleased)
+
+Handlers take a context and the message, as a gRPC server's methods do,
+where they took the process and the `Msg`. `braid.actor.v1` is v0.2.0's:
+nodes of v0.2.0 and v0.3.0 call each other's supervisors, so a cluster
+moves one service at a time.
+
+```sh
+go get braid.services/actor@v0.3.0
+```
+
+### Breaking
+
+- Requires braid.services/proc v0.3.0, for `proc.Self` and `proc.Sender`.
+- Each handler method takes `ctx` and the message's body:
+
+  | v0.2 | v0.3 |
+  |---|---|
+  | `HandleMessage(p *proc.Process[M], m proc.Msg[M]) error` | `HandleMessage(ctx context.Context, msg M) error` |
+  | `HandleCall(p *proc.Process[M], m proc.Msg[M]) (proto.Message, error)` | `HandleCall(ctx context.Context, req M) (proto.Message, error)` |
+  | `Init(p *proc.Process[M]) error` | `Init(ctx context.Context) error` |
+  | `Terminate(p *proc.Process[M], err error)` | `Terminate(ctx context.Context, err error)` |
+  | `HandleDown(p *proc.Process[M], d proc.Down) error` | `HandleDown(ctx context.Context, d proc.Down) error` |
+  | `HandleExited(p *proc.Process[M], e proc.Exited) error` | `HandleExited(ctx context.Context, e proc.Exited) error` |
+
+  `Initializer`, `Terminator`, `DownHandler` and `ExitedHandler` lose
+  their type parameter. To move, `m.Body` is the message argument, and
+  what used `p` uses `proc.Self(ctx)`: `proc.Self(ctx).Log()` (or
+  `actor.Log(ctx)`), `.Monitor`, `.Spawn`, `.SetTrapExit`, and as the
+  `Caller` of a send. `m.From` is `proc.Sender(ctx)`; `m.Context(p.Context())`
+  is `ctx` itself.
+- A call answered later: keep `actor.Later(ctx)`, a `Pending`, and answer
+  it with its `Reply`, where `HandleCall` kept `m` for `m.Reply`. It still
+  returns `ErrNoReply`.
+- `Workers.ReplyLater(ctx, fn)` takes the handler's `ctx`, where it took
+  `p` and `m`, and `fn` takes only a `ctx`, whose `proc.Self` is the worker
+  it took.
+- `Run` and `Serve` panic for a handler with a method named `Init`,
+  `Terminate`, `HandleDown`, `HandleExited` or, for `Run`, `HandleCall`,
+  of another signature than its interface's (I24): one left with v0.2's
+  signature would compile and never be called. A method of one of those
+  names that is not the lifecycle's is renamed.
+- `Serve`'s `call` and `message` take `(h, ctx, msg)`. Only
+  protoc-gen-braid's code calls it: regenerate with protoc-gen-braid
+  v0.3.0.
+
+### Added
+
+- A handler's `ctx` is the message's context over the actor's (I23): the
+  message's metadata, a call's deadline, and its end when the actor is
+  told to exit; a call's also ends as `HandleCall` returns. It used to be built by the handler, and mostly was not.
+- `Later` and `Pending`, above; `Log(ctx)`, the actor's logger, or
+  `slog.Default()` for a context of no process, as a test may give a
+  handler.
+
 ## v0.2.0 (2026-12-08)
 
 For braid.services/proc v0.2.0, whose `Hooks` is a struct of funcs.

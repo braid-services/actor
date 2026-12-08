@@ -11,8 +11,8 @@ The code came from floatdrop/grpcproc v0.17.0's `actor` package, which is
 frozen: nothing is fixed there.
 
 The package: `actor.go` (`Handler` and the optional interfaces, `CallsOnly`,
-`Run`, `Serve`, `ErrStop`, `ErrNoReply`), `supervisor.go` (`Spec`, `ChildSpec` and
-its constructors, `Factory`, `Supervise`, `StartChild`, `StartChildFrom`,
+`Log`, `Run`, `Serve`, `ErrStop`, `ErrNoReply`, `Later`, `Pending`),
+`supervisor.go` (`Spec`, `ChildSpec` and its constructors, `Factory`, `Supervise`, `StartChild`, `StartChildFrom`,
 `StopChild`, `Children`, and the supervisor's loop: restarts, stops, waits),
 `workers.go` (`Workers`, `ReplyLater`). `proto/braid/actor/v1` is what
 supervisors are called with; `internal/testpb` holds the tests' messages;
@@ -104,12 +104,17 @@ proc process; nothing here reaches inside proc, and what actor needs that
 proc lacks is added to proc.
 
 **The handler loop.** `Run(h)` turns a `Handler[M]` into a process function.
-`CallHandler`, `DownHandler`, `ExitedHandler`, `Initializer` and `Terminator`
-are optional, found by type assertion once. An error from `HandleMessage`
-ends the actor with it; one from `HandleCall` is the reply, and the actor
-goes on. `ErrStop` ends it normally, replying first from a call;
-`ErrNoReply` leaves the call to be answered later. `CallsOnly` drops, with a
-warning, what is sent without a call. `Terminate` runs however the actor
+Handlers take a context and the message: `HandleMessage` and `HandleCall`
+the message's context over the actor's (`m.Context(p.Context())`, I23),
+whose `proc.Self` is the actor and `proc.Sender` the sender; the rest the
+actor's `Context`. A call's context also holds its `Msg` (`callContext`),
+which `Later` and `Workers.ReplyLater` find there. `CallHandler`,
+`DownHandler`, `ExitedHandler`, `Initializer` and `Terminator` are
+optional, found by type assertion once. An error from `HandleMessage` ends
+the actor with it; one from `HandleCall` is the reply, and the actor goes
+on. `ErrStop` ends it normally, replying first from a call; `ErrNoReply`
+leaves the call to be answered later, through `Later(ctx)`. `CallsOnly`
+drops, with a warning, what is sent without a call. `Terminate` runs however the actor
 ends, a panic (which then goes on) and `runtime.Goexit` included. An
 `Exited` from its parent, when it traps exits, ends it with the parent's
 reason. `Serve(h, call, message)` is the same loop, `loop`, for a

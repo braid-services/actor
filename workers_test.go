@@ -29,15 +29,15 @@ type reports struct {
 	returned chan error    // if set, given what ReplyLater returned
 }
 
-func (r *reports) HandleCall(p *P, m M) (proto.Message, error) {
-	if m.Body.GetN() == 0 {
+func (r *reports) HandleCall(ctx context.Context, ping *testpb.Ping) (proto.Message, error) {
+	if ping.GetN() == 0 {
 		return &testpb.Pong{}, nil
 	}
 	if r.gate != nil {
 		<-r.gate
 	}
-	err := r.w.ReplyLater(p, m, func(ctx context.Context, wp *proc.Process[proto.Message]) (*testpb.Pong, error) {
-		return r.fn(ctx, wp, m.Body.GetN())
+	err := r.w.ReplyLater(ctx, func(ctx context.Context) (*testpb.Pong, error) {
+		return r.fn(ctx, proc.Self(ctx), ping.GetN())
 	})
 	if r.returned != nil {
 		r.returned <- err
@@ -45,8 +45,8 @@ func (r *reports) HandleCall(p *P, m M) (proto.Message, error) {
 	return nil, err
 }
 
-func (r *reports) HandleMessage(p *P, m M) error {
-	return r.w.ReplyLater(p, m, func(context.Context, *proc.Process[proto.Message]) (*testpb.Pong, error) {
+func (r *reports) HandleMessage(ctx context.Context, _ *testpb.Ping) error {
+	return r.w.ReplyLater(ctx, func(context.Context) (*testpb.Pong, error) {
 		panic("fn ran for a message that is not a call")
 	})
 }
@@ -128,14 +128,15 @@ type labelled struct {
 	release chan struct{}
 }
 
-func (*labelled) HandleMessage(*P, M) error { return nil }
+func (*labelled) HandleMessage(context.Context, *testpb.Ping) error { return nil }
 
-func (l *labelled) HandleCall(p *P, m M) (proto.Message, error) {
-	return nil, l.w.Label(l.label).ReplyLater(p, m, func(_ context.Context, wp *proc.Process[proto.Message]) (*testpb.Pong, error) {
-		info, _ := p.Node().Process(wp.PID())
+func (l *labelled) HandleCall(ctx context.Context, ping *testpb.Ping) (proto.Message, error) {
+	return nil, l.w.Label(l.label).ReplyLater(ctx, func(ctx context.Context) (*testpb.Pong, error) {
+		wp := proc.Self(ctx)
+		info, _ := wp.Node().Process(wp.PID())
 		l.labels <- info.Label
 		<-l.release
-		return &testpb.Pong{N: m.Body.GetN()}, nil
+		return &testpb.Pong{N: ping.GetN()}, nil
 	})
 }
 

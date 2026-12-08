@@ -1,6 +1,7 @@
 package actor_test
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"runtime"
@@ -41,7 +42,7 @@ func (c *counter) Log() string {
 	return strings.Join(c.log, "; ")
 }
 
-func (c *counter) Init(*P) error {
+func (c *counter) Init(context.Context) error {
 	if c.failInit {
 		return errors.New("init failed")
 	}
@@ -49,8 +50,8 @@ func (c *counter) Init(*P) error {
 	return nil
 }
 
-func (c *counter) HandleMessage(p *P, m M) error {
-	switch m.Body.GetN() {
+func (c *counter) HandleMessage(ctx context.Context, ping *testpb.Ping) error {
+	switch ping.GetN() {
 	case -1:
 		return errors.New("bad message")
 	case -2:
@@ -60,32 +61,33 @@ func (c *counter) HandleMessage(p *P, m M) error {
 	case -5:
 		runtime.Goexit()
 	case -6: // waits to be told to exit, then calls Goexit
-		<-p.Context().Done()
+		<-ctx.Done()
 		runtime.Goexit()
 	}
 	c.count++
 	return nil
 }
 
-func (c *counter) HandleCall(p *P, m M) (proto.Message, error) {
-	switch m.Body.GetN() {
+func (c *counter) HandleCall(ctx context.Context, ping *testpb.Ping) (proto.Message, error) {
+	switch ping.GetN() {
 	case -1:
 		return nil, errors.New("bad call")
 	case -2:
 		return &testpb.Pong{N: c.count}, actor.ErrStop
 	case -4:
-		go func() { _ = m.Reply(&testpb.Pong{N: 42}, nil) }()
+		later := actor.Later(ctx)
+		go func() { _ = later.Reply(&testpb.Pong{N: 42}, nil) }()
 		return nil, actor.ErrNoReply
 	}
 	return &testpb.Pong{N: c.count}, nil
 }
 
-func (c *counter) HandleDown(_ *P, d proc.Down) error {
+func (c *counter) HandleDown(_ context.Context, d proc.Down) error {
 	c.record("down " + d.Reason)
 	return nil
 }
 
-func (c *counter) Terminate(_ *P, err error) {
+func (c *counter) Terminate(_ context.Context, err error) {
 	if err == nil {
 		c.record("terminate")
 		return

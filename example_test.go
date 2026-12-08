@@ -16,12 +16,7 @@ import (
 
 // newNode is a node with no peers, for an example, and what stops it.
 func newNode() (*proc.Node, func()) {
-	node, err := proc.NewNode(proc.Config{
-		Name:     "a",
-		Resolver: proc.StaticResolver{},
-		Admit:    proc.AdmitAll,
-		Logger:   slog.New(slog.DiscardHandler),
-	})
+	node, err := proc.NewNode(proc.Config{Name: "a", Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		panic(err)
 	}
@@ -36,15 +31,15 @@ func newNode() (*proc.Node, func()) {
 // A negative number is a bug in its sender: it fails.
 type Tally struct{ total int64 }
 
-func (t *Tally) HandleMessage(_ *proc.Process[*wrapperspb.Int64Value], m proc.Msg[*wrapperspb.Int64Value]) error {
-	if m.Body.GetValue() < 0 {
+func (t *Tally) HandleMessage(_ context.Context, n *wrapperspb.Int64Value) error {
+	if n.GetValue() < 0 {
 		return errors.New("a negative number")
 	}
-	t.total += m.Body.GetValue()
+	t.total += n.GetValue()
 	return nil
 }
 
-func (t *Tally) HandleCall(*proc.Process[*wrapperspb.Int64Value], proc.Msg[*wrapperspb.Int64Value]) (proto.Message, error) {
+func (t *Tally) HandleCall(context.Context, *wrapperspb.Int64Value) (proto.Message, error) {
 	return wrapperspb.Int64(t.total), nil
 }
 
@@ -169,10 +164,9 @@ type Upper struct {
 	workers *actor.Workers
 }
 
-func (u *Upper) HandleCall(p *proc.Process[*wrapperspb.StringValue], m proc.Msg[*wrapperspb.StringValue]) (proto.Message, error) {
-	s := m.Body.GetValue()
-	return nil, u.workers.ReplyLater(p, m, func(context.Context, *proc.Process[proto.Message]) (*wrapperspb.StringValue, error) {
-		return wrapperspb.String(strings.ToUpper(s)), nil // a slow lookup, say
+func (u *Upper) HandleCall(ctx context.Context, s *wrapperspb.StringValue) (proto.Message, error) {
+	return nil, u.workers.ReplyLater(ctx, func(context.Context) (*wrapperspb.StringValue, error) {
+		return wrapperspb.String(strings.ToUpper(s.GetValue())), nil // a slow lookup, say
 	})
 }
 
@@ -194,25 +188,25 @@ func ExampleWorkers_ReplyLater() {
 // contract `service Greeter { rpc Greet(StringValue) returns
 // (StringValue); }`, written here by hand.
 type GreeterHandler interface {
-	Greet(p *proc.Process[proto.Message], m proc.Msg[proto.Message], req *wrapperspb.StringValue) (*wrapperspb.StringValue, error)
+	Greet(ctx context.Context, req *wrapperspb.StringValue) (*wrapperspb.StringValue, error)
 }
 
-func handleGreeterCall(s GreeterHandler, p *proc.Process[proto.Message], m proc.Msg[proto.Message]) (proto.Message, error) {
-	if req, ok := m.Body.(*wrapperspb.StringValue); ok {
-		return s.Greet(p, m, req)
+func handleGreeterCall(s GreeterHandler, ctx context.Context, m proto.Message) (proto.Message, error) {
+	if req, ok := m.(*wrapperspb.StringValue); ok {
+		return s.Greet(ctx, req)
 	}
 	return nil, proc.ErrType
 }
 
-func handleGreeterMessage(_ GreeterHandler, p *proc.Process[proto.Message], m proc.Msg[proto.Message]) error {
-	p.Log().Warn("greeter: dropped a message that is not one of its sends", "from", m.From, "type", proto.MessageName(m.Body))
+func handleGreeterMessage(_ GreeterHandler, ctx context.Context, m proto.Message) error {
+	actor.Log(ctx).Warn("greeter: dropped a message that is not one of its sends", "from", proc.Sender(ctx), "type", proto.MessageName(m))
 	return nil
 }
 
 // greeter implements the contract, and nothing else.
 type greeter struct{}
 
-func (greeter) Greet(_ *proc.Process[proto.Message], _ proc.Msg[proto.Message], req *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+func (greeter) Greet(_ context.Context, req *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
 	return wrapperspb.String("hello, " + req.GetValue()), nil
 }
 
@@ -231,4 +225,49 @@ func ExampleServe() {
 	r, err := addr.Call[*wrapperspb.StringValue](ctx, node, wrapperspb.String("world"))
 	fmt.Println(r.GetValue(), err)
 	// Output: hello, world <nil>
+}
+
+// Pair holds each call until a second comes, then answers each caller
+// with the other's name.
+type Pair struct {
+	actor.CallsOnly[*wrapperspb.StringValue]
+	first   string
+	waiting *actor.Pending
+}
+
+func (p *Pair) HandleCall(ctx context.Context, name *wrapperspb.StringValue) (proto.Message, error) {
+	if p.waiting == nil {
+		later := actor.Later(ctx)
+		p.first, p.waiting = name.GetValue(), &later
+		return nil, actor.ErrNoReply
+	}
+	_ = p.waiting.Reply(name, nil)
+	p.waiting = nil
+	return wrapperspb.String(p.first), nil
+}
+
+// A call answered later: the first caller waits for the second.
+func ExampleLater() {
+	ctx := context.Background()
+	node, stop := newNode()
+	defer stop()
+
+	pair, err := node.Spawn(actor.Run(&Pair{}))
+	if err != nil {
+		panic(err)
+	}
+	met := func(name string) <-chan string {
+		ch := make(chan string, 1)
+		go func() {
+			r, err := pair.Call[*wrapperspb.StringValue](ctx, node, wrapperspb.String(name))
+			ch <- fmt.Sprint(name, " met ", r.GetValue(), " ", err)
+		}()
+		return ch
+	}
+	ann, bob := met("ann"), met("bob")
+	fmt.Println(<-ann)
+	fmt.Println(<-bob)
+	// Output:
+	// ann met bob <nil>
+	// bob met ann <nil>
 }

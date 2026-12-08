@@ -45,15 +45,15 @@ import (
 // fails on a negative number.
 type Tally struct{ total int64 }
 
-func (t *Tally) HandleMessage(_ *proc.Process[*wrapperspb.Int64Value], m proc.Msg[*wrapperspb.Int64Value]) error {
-	if m.Body.GetValue() < 0 {
+func (t *Tally) HandleMessage(_ context.Context, n *wrapperspb.Int64Value) error {
+	if n.GetValue() < 0 {
 		return errors.New("a negative number")
 	}
-	t.total += m.Body.GetValue()
+	t.total += n.GetValue()
 	return nil
 }
 
-func (t *Tally) HandleCall(*proc.Process[*wrapperspb.Int64Value], proc.Msg[*wrapperspb.Int64Value]) (proto.Message, error) {
+func (t *Tally) HandleCall(context.Context, *wrapperspb.Int64Value) (proto.Message, error) {
 	return wrapperspb.Int64(t.total), nil
 }
 
@@ -64,11 +64,7 @@ func main() {
 }
 
 func run(ctx context.Context) error {
-	node, err := proc.NewNode(proc.Config{
-		Name:     "a",
-		Resolver: proc.StaticResolver{},
-		Admit:    proc.AdmitAll,
-	})
+	node, err := proc.NewNode(proc.Config{Name: "a"})
 	if err != nil {
 		return err
 	}
@@ -99,9 +95,12 @@ supervisor starts it again under its name from a fresh `Tally`, at 0.
 
 ## What is in it
 
-- `Run` turns a `Handler`, a struct whose methods take the mailbox, into a
-  process function. `HandleCall`, `HandleDown`, `HandleExited`, `Init` and
-  `Terminate` are optional. `Serve` runs the handler of a contract
+- `Run` turns a `Handler`, a struct whose methods take a context and a
+  message as a gRPC server's do, into a process function. `HandleCall`,
+  `HandleDown`, `HandleExited`, `Init` and `Terminate` are optional. The
+  context carries the message's metadata and the caller's deadline, and
+  `proc.Self` and `proc.Sender` of it are the actor and the sender;
+  `Later` keeps a call to answer when the actor is ready. `Serve` runs the handler of a contract
   [protoc-gen-braid](https://github.com/braid-services/protoc-gen-braid)
   writes from a protobuf service, with the dispatch it writes.
 - `Supervise` starts a supervisor and its children, in order:
@@ -113,8 +112,8 @@ supervisor starts it again under its name from a fresh `Tally`, at 0.
   supervisor, `StartChild` from the supervisor's node, as a spec holds Go
   functions; `StartChildFrom` asks one on any node for a child its factory
   builds from a message.
-- `Workers.ReplyLater` answers a call from a process of its own, at most n
-  at once, while the actor goes on.
+- `Workers.ReplyLater(ctx, fn)` answers the call `ctx` is handling from a
+  process of its own, at most n at once, while the actor goes on.
 
 ## Documentation
 
