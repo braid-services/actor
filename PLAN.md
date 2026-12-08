@@ -19,11 +19,10 @@ root until actor v0.3.0 is tagged, then is deleted; git keeps it.
 
 ## Status
 
-Drafted 2026-12-08. Phases 1 to 4 are committed on each repository's
-`ctx-first`; Phase 5 is under way. Phases 1 to 5 are worked on the `ctx-first` branch of
-each repository, against each other through a `go.work`. Phase 6, the
-releases, waits for a go-ahead: a tag cannot be taken back once the proxy
-has it.
+Drafted 2026-12-08. Phases 1 to 5 are committed on each repository's
+`ctx-first` branch, built against each other through a `go.work`. Phase 6,
+the releases, waits for a go-ahead: a tag cannot be taken back once the
+proxy has it.
 
 ## Decisions
 
@@ -46,6 +45,7 @@ has it.
 | D15 | Versions: proc v0.3.0 adds only, but is minor since `Hooks` gains a field, which its doc reserves for a minor release; otel v0.2.1 adds only; actor v0.3.0 and protoc-gen-braid v0.3.0 break, released together; leader's next release after v0.3.0 (whose notes are on its main, untagged) requires them; cron's release after v0.1.0, which its own session tags on proc v0.2.1, requires them, its code and API unchanged | Never tag a version not meant to exist, as the proxy keeps it |
 | D16 | actor: `Run` and `Serve` panic for a method named as an optional interface's that takes a `*proc.Process` first, v0.2's form (I24) | A handler moved by halves, its `Init` still v0.2's, fails at spawn rather than never initializing; an embedded `list.List`'s `Init` is left alone |
 | D17 | actor: `Children` answers once the supervisor has handled the exit of every running child whose process has gone (I25); proc: an exiting process answers `Node.Wait` after its other watchers (I43) | Getting started waits for the restart with `node.Wait` then `actor.Children`, where it retried on a timer |
+| D18 | Docs: contracts with `tally.v1` where a page is about actors and a contract is what a reader would write: Contracts, Testing, the front page's caller. Pages whose subject is proc (Processes, Send and Call, Monitors, Nodes, Addresses, Discovery, Wire, Observability, OpenTelemetry, Inspect, Topics) keep their `Receive` loops, the layer they document; the walkthrough, Handlers, Workers, Supervisors and Singletons keep `Handler[M]` over wrapper types, the generic handler they teach, which leader's `Lease[S]` takes too | A raw process on a proc page is that page's subject, not incidental; a contract there would add a `.proto` and generated code to a page about links or names |
 
 ## Open questions
 
@@ -85,7 +85,7 @@ examples). groups, pubsub, inspect and etcd import no actor and stay.
 
 The site's Go module moves to the new APIs. Pages about raw processes
 (Processes, Send and Call, Monitors) keep their `Receive` loops; the rest
-declare contracts with `tally.v1`, not `wrapperspb`. A quoted snippet is
+declare contracts with `tally.v1`, not `wrapperspb`, as D18 narrows. A quoted snippet is
 code a reader would write: the harness of a program (its `serve`, its
 `show`, its `lines` channels) stays out of the quote, and `procserver`
 replaces most of it. Getting started loses its `time.Sleep` retry.
