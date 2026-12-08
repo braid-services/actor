@@ -308,16 +308,13 @@ func TestReplyLaterSpawnFails(t *testing.T) {
 }
 
 // panicOnSpawn's OnSpawn panics for the first process it sees of label.
-type panicOnSpawn struct {
-	proc.NopHooks
-	label string
-	done  atomic.Bool
-}
-
-func (h *panicOnSpawn) OnSpawn(i proc.Info) {
-	if i.Label == h.label && h.done.CompareAndSwap(false, true) {
-		panic("a hook panics")
-	}
+func panicOnSpawn(label string) proc.Hooks {
+	var done atomic.Bool
+	return proc.Hooks{OnSpawn: func(i proc.Info) {
+		if i.Label == label && done.CompareAndSwap(false, true) {
+			panic("a hook panics")
+		}
+	}}
 }
 
 // panicOnAttr's WithAttrs panics for the first logger given label=reply,
@@ -346,7 +343,7 @@ func TestReplyLaterSpawnPanics(t *testing.T) {
 		name string
 		opts []proctest.Option
 	}{
-		{"after the start, in a hook", []proctest.Option{proctest.WithHooks(&panicOnSpawn{label: "reply"}), proctest.WithLogger(slog.New(slog.DiscardHandler))}},
+		{"after the start, in a hook", []proctest.Option{proctest.WithHooks(panicOnSpawn("reply")), proctest.WithLogger(slog.New(slog.DiscardHandler))}},
 		{"before the start, in the logger", []proctest.Option{proctest.WithLogger(slog.New(&panicOnAttr{Handler: slog.DiscardHandler}))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -76,10 +76,9 @@ func TestStrategies(t *testing.T) {
 	}
 }
 
-// spawnLog is Hooks that record the names of the processes spawned, in
-// order: OnSpawn runs on the spawning goroutine.
+// spawnLog records the names of the processes spawned, in order: OnSpawn
+// runs on the spawning goroutine.
 type spawnLog struct {
-	proc.NopHooks
 	names chan string
 }
 
@@ -98,7 +97,7 @@ func TestChildrenStartInOrderAndStopInReverse(t *testing.T) {
 	// told to exit; spawned has what the node spawned.
 	start := func(t *testing.T, strategy actor.Strategy) (n *proc.Node, sup proc.PID, spawned, stopped <-chan string) {
 		log := spawnLog{names: make(chan string, 16)}
-		n = proctest.NewWith(t, []proctest.Option{proctest.WithHooks(log)}, "a").Node("a")
+		n = proctest.NewWith(t, []proctest.Option{proctest.WithHooks(proc.Hooks{OnSpawn: log.OnSpawn})}, "a").Node("a")
 		stops := make(chan string, 16)
 		var kids []actor.ChildSpec
 		for _, name := range []string{"w1", "w2", "w3"} {
@@ -539,7 +538,6 @@ func TestChildHandlerIsFreshOnRestart(t *testing.T) {
 // OnExit: proc calls it once the process has left the registry with its
 // name, and before its Down goes out.
 type exitGate struct {
-	proc.NopHooks
 	name    string
 	armed   atomic.Bool
 	entered chan struct{}
@@ -562,7 +560,7 @@ func TestStartChildHeldThenStopChild(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := &exitGate{name: "w", entered: make(chan struct{}), release: make(chan struct{})}
 		defer close(g.release)
-		n := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(g)}, "a").Node("a")
+		n := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(proc.Hooks{OnExit: g.OnExit})}, "a").Node("a")
 		sup, err := actor.Supervise(n, actor.Spec{})
 		if err != nil {
 			t.Fatal(err)
