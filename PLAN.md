@@ -43,7 +43,7 @@ has it.
 | D12 | proc: `braid.services/proc/procserver` runs a node on a gRPC server of its own: `Start(ctx, cfg, lis, opts...)` returns the started node and the `stop` that stops it, then the server. It takes the listener the program opened, so proc still opens none (I25); `WithServerOptions` and `WithServices` as `proctest` has. `procserver.Plaintext` is the `DialOptions` of a network without TLS | The 25-line helper written in 16 docs programs and `example/internal/node` is one call |
 | D13 | proc: `Resolver` unset knows no peers, as `StaticResolver{}`; `Admit` unset refuses every inbound link, which the peer sees as `PermissionDenied`. `NewNode` still refuses a node with a `Resolver` or a `Membership` and no `Admit` (I19): its peers' replies come over their links to it, so its calls would wait out their deadlines | A node alone is `proc.NewNode(proc.Config{Name: "a"})`. A node with peers says who may link in |
 | D14 | proc: `Hooks.OnContext(ctx, md) ctx` runs in `Msg.Context`, after the metadata is in; otel's `Hooks` sets it to extract the span handling the message | In a handler, `tracer.Start(ctx, …)` and any instrumented client called with `ctx` are children of the handling span, without `Extract` |
-| D15 | Versions: proc v0.3.0 adds only, but is minor since `Hooks` gains a field, which its doc reserves for a minor release; otel v0.2.1 adds only; actor v0.3.0 and protoc-gen-braid v0.3.0 break, released together; leader's next release after v0.3.0 (whose notes are on its main, untagged) requires them; cron's first tag, v0.1.0, requires them, its code unchanged | Never tag a version not meant to exist, as the proxy keeps it |
+| D15 | Versions: proc v0.3.0 adds only, but is minor since `Hooks` gains a field, which its doc reserves for a minor release; otel v0.2.1 adds only; actor v0.3.0 and protoc-gen-braid v0.3.0 break, released together; leader's next release after v0.3.0 (whose notes are on its main, untagged) requires them; cron's release after v0.1.0, which its own session tags on proc v0.2.1, requires them, its code and API unchanged | Never tag a version not meant to exist, as the proxy keeps it |
 | D16 | actor: `Run` and `Serve` panic for a method named as an optional interface's that takes a `*proc.Process` first, v0.2's form (I24) | A handler moved by halves, its `Init` still v0.2's, fails at spawn rather than never initializing; an embedded `list.List`'s `Init` is left alone |
 | D17 | actor: `Children` answers once the supervisor has handled the exit of every running child whose process has gone (I25); proc: an exiting process answers `Node.Wait` after its other watchers (I43) | Getting started waits for the restart with `node.Wait` then `actor.Children`, where it retried on a timer |
 
@@ -93,6 +93,6 @@ replaces most of it. Getting started loses its `time.Sleep` retry.
 ## Phase 6: releases
 
 proc v0.3.0, then actor and protoc-gen-braid v0.3.0, otel v0.2.1,
-leader's release after v0.3.0, cron v0.1.0; example and the site's docs module move their pins.
+leader's release after v0.3.0, cron's after v0.1.0; example and the site's docs module move their pins.
 Each by its `RELEASING.md`, after a go-ahead: each `go.mod` requires the
 releases before it, and actor's `third_party` proc.proto is proc's.
