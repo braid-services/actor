@@ -5,7 +5,7 @@ fixed. A change to `braid.actor.v1`, the messages supervisors are called
 with, says whether nodes of the last release and the new one can call each
 other's supervisors.
 
-## v0.3.0 (unreleased)
+## v0.3.0 (2026-12-09)
 
 Handlers take a context and the message, as a gRPC server's methods do,
 where they took the process and the `Msg`. `braid.actor.v1` is v0.2.0's:
