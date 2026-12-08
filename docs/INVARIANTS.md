@@ -459,31 +459,50 @@ is the actor. A call's context ends as `HandleCall` returns. `Init` is handed th
 context answers that call, and of another context `proc.ErrNotCall`; a call
 kept for later is answered `proc.ErrNoProc` if the actor exits first.
 `Workers.ReplyLater`'s `fn` is handed the call's context over the
-worker's, `proc.Self` of it the worker.
+worker's, `proc.Self` of it the worker, and `Pending.Context` is the
+call's over the parent it is given.
 
 - **Enforced by:** `message`, `call` (its cancel) and `callContext`,
-  `Later`, `Pending.Reply`; `Workers.ReplyLater` (`callOf`)
+  `Later`, `Pending.Reply`, `Pending.Context`; `Workers.ReplyLater`
+  (`callOf`)
 - **Guards:** TestAHandlersContextIsItsMessages
 - **Broken on purpose:** `message` handed the actor's `Context`:
   TestAHandlersContextIsItsMessages. `call` handed the message's context
   without the call: TestRunLifecycle hung, its call answered later never
   answered. `ReplyLater` handed `fn` the worker's `Context` alone:
-  TestAHandlersContextIsItsMessages. `call` left the context of a call
+  TestAHandlersContextIsItsMessages. `Pending.Context` returning its
+  parent: TestAHandlersContextIsItsMessages. `call` left the context of a call
   with no deadline to the actor's end: TestAHandlersContextIsItsMessages.
 
 ## I24 A handler method of another signature is refused
 
 `Run` and `Serve` panic for a handler with a method named as one of the
 optional interfaces' (`Init`, `Terminate`, `HandleDown`, `HandleExited`,
-and for `Run` `HandleCall`) whose signature is not the interface's: the
-loop finds them by type assertion, and would never call it, as for a
-method left with v0.2's signature.
+and for `Run` `HandleCall`) that takes a `*proc.Process` first and is not
+the interface's: the loop finds them by type assertion, and would never
+call it. A method of such a name taking anything else is the handler's
+own, and is left alone. A nil handler is refused by name.
 
-- **Enforced by:** `mistyped`, from `Run` and `loop`
-- **Guards:** TestAMistypedMethodPanics
+- **Enforced by:** `mistyped` (`isProcess`), from `Run` and `loop`
+- **Guards:** TestAMistypedMethodPanics, TestAHandlersOwnMethodIsLeftAlone
 - **Broken on purpose:** `mistyped` checking nothing:
-  TestAMistypedMethodPanics.
+  TestAMistypedMethodPanics. `mistyped` refusing any method of the name:
+  TestAHandlersOwnMethodIsLeftAlone, on `list.List`'s `Init`.
 
+
+## I25 A call after a child's exit is answered after its restart
+
+A supervisor handles its mailbox in order, and a child's `Down` restarts
+the child before the supervisor takes its next message: a call made once
+the supervisor has the `Down`, as it has once proc's `Node.Wait` on the
+child returns, is answered after the restart, and `Children` lists the
+new process.
+
+- **Enforced by:** `run` handles a `Down` with `exited` before the next
+  message; `restart` starts the child again (`resume`) before it returns
+- **Guards:** TestACallAfterAChildsExitSeesItRestarted
+- **Broken on purpose:** `restart` returning before `resume`, the child
+  left pending: TestACallAfterAChildsExitSeesItRestarted, and others.
 ## What this map leaves open
 
 - A worker's place is free before its answer is sent (`answer` frees it,

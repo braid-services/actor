@@ -610,3 +610,35 @@ func TestStartChildHeldThenStopChild(t *testing.T) {
 		}
 	})
 }
+
+// A call made once Node.Wait on a child returns is answered after the
+// supervisor has restarted it: Children lists a new process each time.
+// Guards I25.
+func TestACallAfterAChildsExitSeesItRestarted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := proctest.New(t, "a").Node("a")
+		sup, err := actor.Supervise(n, actor.Spec{MaxRestarts: 20, Children: []actor.ChildSpec{
+			actor.Child("c", func() *counter { return &counter{} }),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 10 {
+			old, ok := n.Whereis("c")
+			if !ok {
+				t.Fatal("c is not registered")
+			}
+			send(t, n, "c", -1)
+			if _, err := n.Wait(t.Context(), old); err != nil {
+				t.Fatal(err)
+			}
+			kids, err := actor.Children(t.Context(), n, sup)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pid := kids[0].PID; pid.IsZero() || pid == old {
+				t.Fatalf("after %v exited, Children lists c as %v", old, kids[0])
+			}
+		}
+	})
+}

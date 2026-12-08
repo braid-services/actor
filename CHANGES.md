@@ -38,15 +38,17 @@ go get braid.services/actor@v0.3.0
   is `ctx` itself.
 - A call answered later: keep `actor.Later(ctx)`, a `Pending`, and answer
   it with its `Reply`, where `HandleCall` kept `m` for `m.Reply`. It still
-  returns `ErrNoReply`.
+  returns `ErrNoReply`. `Pending.Context(parent)` is the call's context
+  over parent, where the handler built `m.Context(parent)`.
 - `Workers.ReplyLater(ctx, fn)` takes the handler's `ctx`, where it took
   `p` and `m`, and `fn` takes only a `ctx`, whose `proc.Self` is the worker
   it took.
 - `Run` and `Serve` panic for a handler with a method named `Init`,
   `Terminate`, `HandleDown`, `HandleExited` or, for `Run`, `HandleCall`,
-  of another signature than its interface's (I24): one left with v0.2's
+  that takes a `*proc.Process` first (I24): one left with v0.2's
   signature would compile and never be called. A method of one of those
-  names that is not the lifecycle's is renamed.
+  names taking anything else, an embedded `list.List`'s `Init` say, is
+  left alone.
 - `Serve`'s `call` and `message` take `(h, ctx, msg)`. Only
   protoc-gen-braid's code calls it: regenerate with protoc-gen-braid
   v0.3.0.
@@ -59,6 +61,9 @@ go get braid.services/actor@v0.3.0
 - `Later` and `Pending`, above; `Log(ctx)`, the actor's logger, or
   `slog.Default()` for a context of no process, as a test may give a
   handler.
+- A call to a supervisor made once proc's `Node.Wait` on its child
+  returns is answered after the supervisor has restarted the child (I25):
+  `Children` lists the new process.
 
 ## v0.2.0 (2026-12-08)
 

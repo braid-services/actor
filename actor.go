@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"strings"
 
 	"google.golang.org/protobuf/proto"
 
@@ -244,13 +245,25 @@ func loop[M proto.Message](h any, calls CallHandler[M], messages Handler[M]) fun
 	}
 }
 
-// mistyped panics if h has a method name but does not implement the
-// interface that names it, ok, whose method is want: the loop would never
-// call it, as for a method left with v0.2's signature.
+// mistyped panics if h has a method name taking a *proc.Process first but
+// does not implement the interface that names it, ok, whose method is
+// want: the loop would never call it. A method of that name taking
+// anything else is h's own, an embedded list.List's Init say.
 func mistyped(h any, name string, ok bool, want string) {
-	if _, has := reflect.TypeOf(h).MethodByName(name); has && !ok {
-		panic(fmt.Sprintf("actor: %T has a method %s, which the loop does not call: it is %s", h, name, want))
+	t := reflect.TypeOf(h)
+	if t == nil {
+		panic("actor: the handler is nil")
 	}
+	m, has := t.MethodByName(name)
+	if !has || ok || m.Type.NumIn() < 2 || !isProcess(m.Type.In(1)) {
+		return
+	}
+	panic(fmt.Sprintf("actor: %T has a method %s, which the loop does not call: it is %s", h, name, want))
+}
+
+// isProcess reports whether t is a *proc.Process of any M.
+func isProcess(t reflect.Type) bool {
+	return t.Kind() == reflect.Pointer && t.Elem().PkgPath() == "braid.services/proc" && strings.HasPrefix(t.Elem().Name(), "Process[")
 }
 
 // message hands m to messages with its context.
@@ -341,4 +354,15 @@ func (p Pending) Reply(resp proto.Message, err error) error {
 		return proc.ErrNotCall
 	}
 	return p.c.reply(resp, err)
+}
+
+// Context returns the call's context over parent, as HandleCall's was
+// over the actor's: its sender, its metadata and its caller's deadline,
+// for the work that answers it later. parent is what else ends that work:
+// the actor's Context, say. For a Pending of no call, parent itself.
+func (p Pending) Context(parent context.Context) (context.Context, context.CancelFunc) {
+	if p.c == nil {
+		return parent, func() {}
+	}
+	return p.c.context(parent)
 }

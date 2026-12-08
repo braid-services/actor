@@ -1,6 +1,7 @@
 package actor_test
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -128,6 +129,12 @@ func TestAHandlersContextIsItsMessages(t *testing.T) {
 		if !errors.Is(kept.Err(), context.Canceled) {
 			t.Fatalf("a call's context after HandleCall: %v", kept.Err())
 		}
+		// The kept call's Context is the call's still, over another parent.
+		later, stop := pr.held[0].Context(t.Context())
+		if from := proc.Sender(later); from != a.PID() || later.Err() != nil {
+			t.Fatalf("a kept call's context: from %v, %v", from, later.Err())
+		}
+		stop()
 		_ = a.Exit(t.Context(), addr, "bye")
 		if err := within(t, held); !errors.Is(err, proc.ErrNoProc) {
 			t.Fatalf("a held call when the actor exits: %v", err)
@@ -137,13 +144,19 @@ func TestAHandlersContextIsItsMessages(t *testing.T) {
 		if err := actor.Later(t.Context()).Reply(&testpb.Pong{}, nil); !errors.Is(err, proc.ErrNotCall) {
 			t.Fatalf("Later of no call: %v", err)
 		}
+		if ctx, stop := actor.Later(t.Context()).Context(t.Context()); ctx != t.Context() {
+			t.Fatal("the Context of no call is not its parent")
+		} else {
+			stop()
+		}
 		if actor.Log(t.Context()) != slog.Default() {
 			t.Fatal("Log of no process")
 		}
 	})
 }
 
-// v0.2's lifecycle and call methods, which the loop would never call.
+// Lifecycle and call methods taking the process, which the loop would
+// never call.
 type (
 	oldInit      struct{ plain }
 	oldTerminate struct{ plain }
@@ -182,6 +195,28 @@ func TestAMistypedMethodPanics(t *testing.T) {
 			tc.run()
 		})
 	}
+}
+
+// own has methods of the lifecycle's names that are its own, an embedded
+// list.List's Init among them.
+type own struct {
+	plain
+	list.List
+}
+
+func (own) Terminate(string) {}
+
+// A method of a lifecycle's name not taking the process is the handler's
+// own, and runs nothing; a nil handler is refused by name.
+// Guards I24.
+func TestAHandlersOwnMethodIsLeftAlone(t *testing.T) {
+	actor.Run[*testpb.Ping](&own{})
+	defer func() {
+		if r := fmt.Sprint(recover()); r != "actor: the handler is nil" {
+			t.Fatalf("recovered %q", r)
+		}
+	}()
+	actor.Run[*testpb.Ping](nil)
 }
 
 func sumCallOf(oldInit, context.Context, *testpb.Ping) (proto.Message, error) { return nil, nil }

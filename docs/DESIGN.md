@@ -102,7 +102,9 @@ context, so none saw the caller's deadline.
 - **An answer given later is a `Pending`.** `Later(ctx)` returns the call
   `ctx` is handling, which `Pending.Reply` answers once, from any
   goroutine, while `HandleCall` returns `ErrNoReply`; of a context of no
-  call it answers `proc.ErrNotCall`. The call's context holds the `Msg`
+  call it answers `proc.ErrNotCall`. `Pending.Context(parent)` is the
+  call's context over parent, for the work that answers it: the handler's
+  own has ended by then. The call's context holds the `Msg`
   for it, in one allocation, made only for a call. If the actor exits
   first, the caller gets `proc.ErrNoProc`, as proc answers the calls a
   process leaves.
@@ -112,8 +114,10 @@ context, so none saw the caller's deadline.
 - **A method of another signature is refused.** The loop finds the
   optional methods by type assertion, so a handler whose `Init` kept
   v0.2's signature would compile and never be initialized. `Run` and
-  `Serve` panic for a method named as an optional interface's that does
-  not implement it (I24): a name of the lifecycle is the lifecycle's.
+  `Serve` panic for a method named as an optional interface's that takes
+  a `*proc.Process` first, v0.2's form, and does not implement it (I24).
+  Any other method of the name is the handler's own: an embedded
+  `list.List` brings an `Init`, which the lifecycle has no claim to.
 
 The optional interfaces, `CallHandler`, `DownHandler`, `ExitedHandler`,
 `Initializer` and `Terminator`, are found once, by type assertion, so a
@@ -249,9 +253,16 @@ waits for this one in turn. So while it waits, the supervisor takes what is
 queued, to handle after the wait, and once the wait has lasted `busyAfter`
 (100ms), and not before, answers the calls among it with `ErrBusy` (I09). A
 quick stop answers every call; a slow one frees its callers, which may try
-again. A process that calls `StartChild`, `StopChild` or `Children` passes
-`p.Context()`, which ends when it is told to exit, so a supervisor that is
-stopping it does not wait on a call it cannot give up.
+again. A handler that calls `StartChild`, `StopChild` or `Children` passes
+its `ctx`, which ends when its process is told to exit, so a supervisor
+that is stopping it does not wait on a call it cannot give up.
+
+A supervisor handles its mailbox in order, and restarts a child as it
+handles the child's `Down` (I25). So a call made once it has the `Down`
+is answered after the restart, and proc's `Node.Wait` returns only once
+an exiting process's other watchers have its `Down`: a program that waits
+for a child to fail, then calls `Children`, sees the new process, with no
+timer to guess at.
 
 ### Significant children
 

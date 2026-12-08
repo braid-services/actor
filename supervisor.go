@@ -376,9 +376,10 @@ var (
 // *proc.RemoteError, which is ErrBusy to errors.Is when sup was busy. If
 // ctx ends first, the child may still start.
 //
-// From a process, pass p.Context(): a supervisor that is stopping the
-// caller answers no call until it is done, and a caller that waits with a
-// ctx of its own cannot exit meanwhile.
+// From a handler, pass its ctx and proc.Self(ctx): ctx ends when the
+// process is told to exit, and a supervisor that is stopping the caller
+// answers no call until it is done, so a caller that waits with a ctx of
+// its own cannot exit meanwhile.
 func StartChild(ctx context.Context, from proc.Caller, sup proc.Target, spec ChildSpec) (proc.PID, error) {
 	id := requestID.Add(1)
 	requests.Store(id, spec)
@@ -423,14 +424,14 @@ var ErrAlreadyStarted = errors.New("actor: a child of that name is running alrea
 // anonymous child has no name to be found by: sup lists it (Children), and
 // it runs until it ends.
 //
-//	pid, err := actor.StartChildFrom(p.Context(), p, sup, "peer", &roomspb.Join{Peer: id})
+//	pid, err := actor.StartChildFrom(ctx, proc.Self(ctx), sup, "peer", &roomspb.Join{Peer: id})
 //	switch {
 //	case errors.Is(err, ErrFull):
-//		return placeElsewhere(p, id)
+//		return placeElsewhere(ctx, id)
 //	case err != nil && !errors.Is(err, actor.ErrAlreadyStarted):
 //		return err
 //	}
-//	ref := p.Monitor(pid) // its Down comes when pid exits, with noproc if it has
+//	ref := proc.Self(ctx).Monitor(pid) // its Down comes when pid exits, with noproc if it has
 //
 // The factory's refusal is the error, as the factory returned it, which
 // errors.Is tells apart; ErrNoFactory when sup has no factory of that name.
@@ -451,8 +452,8 @@ var ErrNoFactory = errors.New("actor: StartChildFrom: the supervisor has no fact
 // sup forget it: it is not restarted, whatever its Restart, and a strategy
 // no longer counts it, until sup itself is started again from its Spec. A
 // significant child stopped this way does not end sup. sup may run on
-// another node. from is who asks, as for StartChild; from a process, pass
-// p.Context() as StartChild says.
+// another node. from is who asks, as for StartChild; from a handler, pass
+// its ctx as StartChild says.
 func StopChild(ctx context.Context, from proc.Caller, sup proc.Target, child proc.PID) error {
 	_, err := proc.AddrOf[proto.Message](sup).Call[*emptypb.Empty](ctx, from, &actorv1.Control{Op: &actorv1.Control_Stop{Stop: child.Proto()}})
 	return err
@@ -482,8 +483,11 @@ type ChildInfo struct {
 // child that has just exited may still be listed as running until sup has
 // handled its exit, and the list is out of date as soon as it is taken: to
 // start a named child unless it runs, call StartChild rather than look here
-// first. sup may run on another node. from is who asks, as for StartChild;
-// from a process, pass p.Context() as StartChild says.
+// first. sup handles its mailbox in order, a child's exit included, so a
+// call made once sup has the exit is answered after sup restarted the
+// child; it has it once proc's Node.Wait on the child returns. sup may run
+// on another node. from is who asks, as for StartChild; from a handler,
+// pass its ctx as StartChild says.
 func Children(ctx context.Context, from proc.Caller, sup proc.Target) ([]ChildInfo, error) {
 	r, err := proc.AddrOf[proto.Message](sup).Call[*actorv1.Children](ctx, from, &actorv1.Control{Op: &actorv1.Control_WhichChildren{WhichChildren: &emptypb.Empty{}}})
 	if err != nil {
