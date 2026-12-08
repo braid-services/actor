@@ -284,19 +284,24 @@ func TestChildrenWaitsForTheDownOfAGoneChild(t *testing.T) {
 		}}
 		go func() { _, _ = StartChild(t.Context(), n, sup, slow) }()
 		synctest.Wait()
-		answered := make(chan []ChildInfo, 1)
-		go func() {
-			kids, _ := Children(t.Context(), n, sup)
-			answered <- kids
-		}()
+		const calls = 2 // each held is answered, not only the first
+		answered := make(chan []ChildInfo, calls)
+		for range calls {
+			go func() {
+				kids, _ := Children(t.Context(), n, sup)
+				answered <- kids
+			}()
+		}
 		synctest.Wait()
 		_ = proc.AddrOf[proto.Message](first).Send(t.Context(), n, &emptypb.Empty{})
 		synctest.Wait()
 		close(gate)
 
-		kids := <-answered
-		if len(kids) == 0 || kids[0].PID.IsZero() || kids[0].PID == first {
-			t.Fatalf("room was %v; Children answered %+v", first, kids)
+		for range calls {
+			kids := <-answered
+			if len(kids) == 0 || kids[0].PID.IsZero() || kids[0].PID == first {
+				t.Fatalf("room was %v; Children answered %+v", first, kids)
+			}
 		}
 	})
 }

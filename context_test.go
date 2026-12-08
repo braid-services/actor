@@ -206,8 +206,13 @@ type own struct {
 
 func (own) Terminate(string) {}
 
-// A method of a lifecycle's name not taking the process is the handler's
-// own, and runs nothing; a nil handler is refused by name.
+// Process is a type of the test's own, named as proc's.
+type Process[T any] struct{}
+
+func (own) HandleDown(*Process[int]) {}
+
+// A method of a lifecycle's name not taking the process, proc's, is the
+// handler's own, and runs nothing; a nil handler is refused by name.
 // Guards I24.
 func TestAHandlersOwnMethodIsLeftAlone(t *testing.T) {
 	actor.Run[*testpb.Ping](&own{})

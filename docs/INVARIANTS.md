@@ -487,7 +487,9 @@ own, and is left alone. A nil handler is refused by name.
 - **Guards:** TestAMistypedMethodPanics, TestAHandlersOwnMethodIsLeftAlone
 - **Broken on purpose:** `mistyped` checking nothing:
   TestAMistypedMethodPanics. `mistyped` refusing any method of the name:
-  TestAHandlersOwnMethodIsLeftAlone, on `list.List`'s `Init`.
+  TestAHandlersOwnMethodIsLeftAlone, on `list.List`'s `Init`; and
+  `isProcess` not checking the package: the same, on the test's own
+  `*Process[int]`.
 
 
 ## I25 Children waits for the exit of a gone child
@@ -507,7 +509,8 @@ registry (proc's I34), and `Children` lists what replaced it.
 - **Broken on purpose:** `restart` returning before `resume`, the child
   left pending: TestACallAfterAChildsExitSeesItRestarted, and others.
   `whichChildren` answering at once: TestChildrenWaitsForTheDownOfAGoneChild,
-  which lists the gone child's PID as running.
+  which lists the gone child's PID as running. `answerHeld` answering only
+  the first held call: the same, whose second `Children` waits for good.
 
 ## What this map leaves open
 

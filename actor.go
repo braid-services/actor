@@ -140,7 +140,7 @@ func Run[M proto.Message](h Handler[M]) func(*proc.Process[M]) error {
 	if _, ok := h.(interface{ callsOnly() }); ok && calls == nil {
 		panic(fmt.Sprintf("actor: %T embeds CallsOnly but has no HandleCall; with a pointer receiver, pass a pointer", h))
 	}
-	mistyped(h, "HandleCall", calls != nil, "HandleCall(ctx context.Context, req M) (proto.Message, error)")
+	mistyped(h, "HandleCall", "HandleCall(ctx context.Context, req M) (proto.Message, error)")
 	return loop(h, calls, h)
 }
 
@@ -186,10 +186,10 @@ func loop[M proto.Message](h any, calls CallHandler[M], messages Handler[M]) fun
 	exits, _ := h.(ExitedHandler)
 	init, _ := h.(Initializer)
 	term, _ := h.(Terminator)
-	mistyped(h, "Init", init != nil, "Init(ctx context.Context) error")
-	mistyped(h, "Terminate", term != nil, "Terminate(ctx context.Context, err error)")
-	mistyped(h, "HandleDown", downs != nil, "HandleDown(ctx context.Context, d proc.Down) error")
-	mistyped(h, "HandleExited", exits != nil, "HandleExited(ctx context.Context, e proc.Exited) error")
+	mistyped(h, "Init", "Init(ctx context.Context) error")
+	mistyped(h, "Terminate", "Terminate(ctx context.Context, err error)")
+	mistyped(h, "HandleDown", "HandleDown(ctx context.Context, d proc.Down) error")
+	mistyped(h, "HandleExited", "HandleExited(ctx context.Context, e proc.Exited) error")
 	return func(p *proc.Process[M]) (err error) {
 		if init != nil {
 			if err := init.Init(p.Context()); err != nil {
@@ -245,17 +245,17 @@ func loop[M proto.Message](h any, calls CallHandler[M], messages Handler[M]) fun
 	}
 }
 
-// mistyped panics if h has a method name taking a *proc.Process first but
-// does not implement the interface that names it, ok, whose method is
-// want: the loop would never call it. A method of that name taking
-// anything else is h's own, an embedded list.List's Init say.
-func mistyped(h any, name string, ok bool, want string) {
+// mistyped panics if h has a method name taking a *proc.Process first: the
+// loop would never call it, as the interface that names it takes a context,
+// want. A method of that name taking anything else is h's own, an embedded
+// list.List's Init say.
+func mistyped(h any, name, want string) {
 	t := reflect.TypeOf(h)
 	if t == nil {
 		panic("actor: the handler is nil")
 	}
 	m, has := t.MethodByName(name)
-	if !has || ok || m.Type.NumIn() < 2 || !isProcess(m.Type.In(1)) {
+	if !has || m.Type.NumIn() < 2 || !isProcess(m.Type.In(1)) {
 		return
 	}
 	panic(fmt.Sprintf("actor: %T has a method %s, which the loop does not call: it is %s", h, name, want))
