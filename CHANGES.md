@@ -5,6 +5,24 @@ fixed. A change to `braid.actor.v1`, the messages supervisors are called
 with, says whether nodes of the last release and the new one can call each
 other's supervisors.
 
+## v0.2.0 (2026-12-08)
+
+For braid.services/proc v0.2.0, whose `Hooks` is a struct of funcs.
+actor's API and `braid.actor.v1` are v0.1.1's: nodes of v0.1.1 and v0.2.0
+call each other's supervisors.
+
+```sh
+go get braid.services/actor@v0.2.0
+```
+
+### Breaking
+
+- Requires braid.services/proc v0.2.1. proc v0.2.0 made `Hooks` a struct of funcs
+  and removed `NopHooks` and `JoinHooks`: code that implements proc's
+  `Hooks`, or uses either, moves as
+  [proc's notes](https://github.com/braid-services/proc/blob/v0.2.0/CHANGES.md#v020-2026-12-08)
+  say.
+
 ## v0.1.1 (2026-12-05)
 
 ```sh
