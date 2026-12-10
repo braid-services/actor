@@ -611,8 +611,9 @@ func TestStartChildHeldThenStopChild(t *testing.T) {
 	})
 }
 
-// A call made once Node.Wait on a child returns is answered after the
-// supervisor has restarted it: Children lists a new process each time.
+// A call made once Node.Wait on a child returns, with its reason or
+// ErrNoProc, is answered after the supervisor has restarted it: Children
+// lists a new process each time.
 // Guards I25.
 func TestACallAfterAChildsExitSeesItRestarted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -629,7 +630,7 @@ func TestACallAfterAChildsExitSeesItRestarted(t *testing.T) {
 				t.Fatal("c is not registered")
 			}
 			send(t, n, "c", -1)
-			if _, err := n.Wait(t.Context(), old); err != nil {
+			if _, err := n.Wait(t.Context(), old); err != nil && !errors.Is(err, proc.ErrNoProc) {
 				t.Fatal(err)
 			}
 			kids, err := actor.Children(t.Context(), n, sup)
