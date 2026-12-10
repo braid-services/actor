@@ -5,6 +5,26 @@ fixed. A change to `braid.actor.v1`, the messages supervisors are called
 with, says whether nodes of the last release and the new one can call each
 other's supervisors.
 
+## v0.4.0 (2026-12-10)
+
+For braid.services/proc v0.4.1, whose wire is v0.4.0's: a cluster moves
+to it all at once. actor's API and `braid.actor.v1` are v0.3.0's, and
+code builds as it did. From this release, actor's minor version is
+proc's.
+
+```sh
+go get braid.services/actor@v0.4.0
+```
+
+### Breaking
+
+- Requires braid.services/proc v0.4.1. proc v0.4.0 changed the wire: a
+  node of proc v0.4 and one of an earlier release refuse each other's
+  links. Stop the cluster and start it again on v0.4, or start v0.4
+  nodes as a cluster of their own and move the work to it, as [proc's
+  notes](https://github.com/braid-services/proc/blob/v0.4.0/CHANGES.md#v040-2026-12-10)
+  say.
+
 ## v0.3.0 (2026-12-09)
 
 Handlers take a context and the message, as a gRPC server's methods do,
