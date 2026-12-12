@@ -53,13 +53,13 @@ jobs:
       # The version that wrote the committed files, so a new release is not
       # a diff.
       - run: go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
-      # buf resolves braid/proc/v1/proc.proto from this copy, which must be
+      # buf resolves braid/proc/v1/pid.proto from this copy, which must be
       # the one in the proc that go.mod requires.
-      - name: proc.proto is the required proc's
+      - name: pid.proto is the required proc's
         run: |
           go mod download braid.services/proc
-          diff third_party/braid/proc/v1/proc.proto "$(go list -m -f '{{.Dir}}' braid.services/proc)/proto/braid/proc/v1/proc.proto" \
-            || (echo "third_party/braid/proc/v1/proc.proto differs from the required proc's: copy it (see CLAUDE.md)" && exit 1)
+          diff third_party/braid/proc/v1/pid.proto "$(go list -m -f '{{.Dir}}' braid.services/proc)/proto/braid/proc/v1/pid.proto" \
+            || (echo "third_party/braid/proc/v1/pid.proto differs from the required proc's: copy it (see CLAUDE.md)" && exit 1)
       - name: Lint and regenerate
         run: |
           buf lint

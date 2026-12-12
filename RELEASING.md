@@ -16,7 +16,7 @@ patch (v0.N.M).
    the last release and this one can call each other's supervisors. Pushed
    to main first, so that the checks below run on the commit to tag.
 2. **proc is a release.** `go.mod` requires a tagged proc, not a commit of
-   its main, and `third_party/braid/proc/v1/proc.proto` is that release's,
+   its main, and `third_party/braid/proc/v1/pid.proto` is that release's,
    which CI checks.
 3. **The slow checks** pass on the commit to tag, as CI does: the stress
    run (`gh workflow run nightly.yml --ref main`) and both mutation passes

@@ -449,7 +449,7 @@ var File_braid_actor_v1_actor_proto protoreflect.FileDescriptor
 
 const file_braid_actor_v1_actor_proto_rawDesc = "" +
 	"\n" +
-	"\x1abraid/actor/v1/actor.proto\x12\x0ebraid.actor.v1\x1a\x19google/protobuf/any.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a\x18braid/proc/v1/proc.proto\"\xce\x01\n" +
+	"\x1abraid/actor/v1/actor.proto\x12\x0ebraid.actor.v1\x1a\x19google/protobuf/any.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a\x17braid/proc/v1/pid.proto\"\xce\x01\n" +
 	"\aControl\x12\x16\n" +
 	"\x05start\x18\x01 \x01(\x04H\x00R\x05start\x12(\n" +
 	"\x04stop\x18\x02 \x01(\v2\x12.braid.proc.v1.PIDH\x00R\x04stop\x12?\n" +

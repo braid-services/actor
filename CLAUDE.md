@@ -16,7 +16,7 @@ The package: `actor.go` (`Handler` and the optional interfaces, `CallsOnly`,
 `StopChild`, `Children`, and the supervisor's loop: restarts, stops, waits),
 `workers.go` (`Workers`, `ReplyLater`). `proto/braid/actor/v1` is what
 supervisors are called with; `internal/testpb` holds the tests' messages;
-`third_party/braid/proc/v1/proc.proto` is proc's, for buf to resolve
+`third_party/braid/proc/v1/pid.proto` is proc's, for buf to resolve
 `actor.proto`'s import. Tests are grouped by behaviour, in files named
 for it, with shared helpers in `helpers_test.go`; `example_test.go` holds
 the godoc examples. `docs/DESIGN.md` is why each part is as it is,
@@ -73,7 +73,7 @@ scripts/invariants.sh                                # every invariant of docs/I
 
 `buf generate` needs `protoc-gen-go` v1.36.12, the version CI regenerates
 with. After changing the proc that `go.mod` requires, copy its
-`proto/braid/proc/v1/proc.proto` over `third_party/braid/proc/v1/proc.proto`
+`proto/braid/proc/v1/pid.proto` over `third_party/braid/proc/v1/pid.proto`
 (`go list -m -f '{{.Dir}}' braid.services/proc` is where it is): CI fails
 while the two differ.
 
