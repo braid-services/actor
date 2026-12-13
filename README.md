@@ -117,6 +117,9 @@ supervisor starts it again under its name from a fresh `Tally`, at 0.
 
 ## Documentation
 
+- The guide on braid.services: [handlers](https://braid.services/docs/actors),
+  [supervisors](https://braid.services/docs/supervisors) and
+  [workers](https://braid.services/docs/workers).
 - [pkg.go.dev/braid.services/actor](https://pkg.go.dev/braid.services/actor):
   the API, each identifier with its contract, and runnable examples.
 - [docs/DESIGN.md](docs/DESIGN.md): why each part is as it is, and what was
