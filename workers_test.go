@@ -334,10 +334,8 @@ func (h *panicOnAttr) WithAttrs(as []slog.Attr) slog.Handler {
 	return h
 }
 
-// A spawn that panics gives the worker's place back once, whether proc had
-// started the worker, as when a hook panics, or not, as when the logger
-// panics while proc builds it: a later call through the same Workers is
-// answered, and no worker is left.
+// A failed spawn returns its place without running fn, even if proc starts
+// the worker after a spawn hook panics.
 // Guards I19.
 func TestReplyLaterSpawnPanics(t *testing.T) {
 	for _, tc := range []struct {
@@ -354,9 +352,16 @@ func TestReplyLaterSpawnPanics(t *testing.T) {
 					return &testpb.Pong{N: v}, nil
 				}
 				w := actor.NewWorkers(1)
-				first := spawnReports(t, n, &reports{w: w, fn: pong})
-				_, _ = first.Call[*testpb.Pong](t.Context(), n, &testpb.Ping{N: 1}) // the actor panics with the spawn
+				var ran atomic.Bool
+				first := spawnReports(t, n, &reports{w: w, fn: func(context.Context, *proc.Process[proto.Message], int64) (*testpb.Pong, error) {
+					ran.Store(true)
+					return nil, nil
+				}})
+				_, _ = first.Call[*testpb.Pong](t.Context(), n, &testpb.Ping{N: 1})
 				synctest.Wait()
+				if ran.Load() {
+					t.Fatal("a worker ran fn without a place after a spawn panic")
+				}
 				second := spawnReports(t, n, &reports{w: w, fn: pong})
 				if p, err := second.Call[*testpb.Pong](t.Context(), n, &testpb.Ping{N: 2}); err != nil || p.GetN() != 2 {
 					t.Fatalf("a call after the spawn panicked: %v, %v", p, err)

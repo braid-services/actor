@@ -885,6 +885,94 @@ func TestSignificantChildrenAddedOrStopped(t *testing.T) {
 	})
 }
 
+// Guards I09.
+func TestHeldCallDuringStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n, g := holdExit(t, "gone")
+		ask := make(chan struct{})
+		answered := make(chan error, 1)
+		caller := func(p *P) error {
+			<-ask
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			_, err := actor.Children(ctx, p, p.Parent())
+			answered <- err
+			return nil
+		}
+		sup, err := actor.Supervise(n, actor.Spec{Children: []actor.ChildSpec{
+			actor.ChildFunc("caller", caller).WithShutdown(actor.Infinity),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := actor.StartChild(t.Context(), n, sup, actor.ChildFunc("gone", worker).WithRestart(actor.Temporary)); err != nil {
+			t.Fatal(err)
+		}
+		send(t, n, "gone", 0)
+		<-g.entered
+		close(ask)
+		started := make(chan error, 1)
+		go func() {
+			_, err := actor.StartChild(t.Context(), n, sup, actor.ChildFunc("gone", worker))
+			started <- err
+		}()
+		synctest.Wait() // Both calls are held for gone's Down.
+		start := time.Now()
+		err = actor.StopChild(t.Context(), n, sup, pidOf(t, n, "caller"))
+		close(g.release)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := <-answered; !errors.Is(err, actor.ErrBusy) || time.Since(start) != 100*time.Millisecond {
+			t.Fatalf("held call got %v after %v", err, time.Since(start))
+		}
+		if err := within(t, started); !errors.Is(err, actor.ErrBusy) {
+			t.Fatalf("held start got %v", err)
+		}
+		synctest.Wait()
+		if _, ok := n.Whereis("gone"); ok {
+			t.Fatal("a refused start still ran")
+		}
+	})
+}
+
+// A receive hook keeps the supervisor busy past the child's exit or timeout.
+// Guards I07.
+func TestBusyMailboxDoesNotExtendShutdown(t *testing.T) {
+	for _, delay := range []time.Duration{60 * time.Millisecond, time.Second} {
+		synctest.Test(t, func(t *testing.T) {
+			hooks := proc.Hooks{OnReceive: func(r proc.ReceiveInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
+				if _, ok := r.Body.(*testpb.Ping); ok {
+					time.Sleep(time.Millisecond)
+				}
+				return md, nil
+			}}
+			n := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(hooks)}, "a").Node("a")
+			sup, err := actor.Supervise(n, actor.Spec{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			const shutdown = 80 * time.Millisecond
+			pid, err := actor.StartChild(t.Context(), n, sup, actor.ChildFunc("", draining(delay)).WithShutdown(shutdown))
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			stopped := make(chan error, 1)
+			go func() { stopped <- actor.StopChild(t.Context(), n, sup, pid) }()
+			synctest.Wait()
+			for range 200 {
+				if err := proc.AddrOf[proto.Message](sup).Send(t.Context(), n, &testpb.Ping{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := within(t, stopped); err != nil || time.Since(start) > min(shutdown, delay)+time.Millisecond {
+				t.Fatalf("StopChild returned %v after %v", err, time.Since(start))
+			}
+		})
+	}
+}
+
 // A child that calls its supervisor while it exits, as a Terminate may, is
 // answered at once, and what it sends is handled after: the supervisor's
 // wait for it does not wait for its call.
@@ -950,30 +1038,39 @@ func TestAnonymousChildSupervisorOutlivesItsShutdown(t *testing.T) {
 	})
 }
 
-// A child that exits while its supervisor waits past 100ms for another is
-// restarted after the wait: what the wait takes that is not a call is
-// handled then, not dropped with the calls answered ErrBusy.
+// A Down is kept, whether it came before or after the wait reached 100ms.
 // Guards I09.
 func TestADownDuringALongWaitIsHandledAfter(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		n := proctest.New(t, "a").Node("a")
-		sup, err := actor.Supervise(n, actor.Spec{Children: []actor.ChildSpec{
-			actor.ChildFunc("slow", draining(300*time.Millisecond)),
-			actor.ChildFunc("crasher", worker),
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		slow, crasher := pidOf(t, n, "slow"), pidOf(t, n, "crasher")
-		stopped := make(chan error, 1)
-		go func() { stopped <- actor.StopChild(context.Background(), n, sup, slow) }()
-		time.Sleep(200 * time.Millisecond) // the supervisor has waited for slow past 100ms
-		send(t, n, "crasher", -1)
-		if err := within(t, stopped); err != nil {
-			t.Fatal(err)
-		}
-		restarted(t, n, "crasher", crasher)
-	})
+	for _, delay := range []time.Duration{10 * time.Millisecond, 170 * time.Millisecond} {
+		synctest.Test(t, func(t *testing.T) {
+			n := proctest.New(t, "a").Node("a")
+			sup, err := actor.Supervise(n, actor.Spec{Children: []actor.ChildSpec{
+				actor.ChildFunc("slow", draining(300*time.Millisecond)),
+				actor.ChildFunc("crasher", worker),
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			slow, crasher := pidOf(t, n, "slow"), pidOf(t, n, "crasher")
+			stopped := make(chan error, 1)
+			go func() { stopped <- actor.StopChild(context.Background(), n, sup, slow) }()
+			time.Sleep(delay)
+			send(t, n, "crasher", -1)
+			synctest.Wait()
+			for range 6 {
+				if err := proc.AddrOf[proto.Message](sup).Send(t.Context(), n, &testpb.Ping{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := actor.Children(t.Context(), n, sup); !errors.Is(err, actor.ErrBusy) {
+				t.Fatalf("call during the wait: %v", err)
+			}
+			if err := within(t, stopped); err != nil {
+				t.Fatal(err)
+			}
+			restarted(t, n, "crasher", crasher)
+		})
+	}
 }
 
 // Calls that come while a supervisor stops a child quickly are answered

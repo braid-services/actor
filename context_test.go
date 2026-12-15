@@ -64,8 +64,29 @@ func (pr *probe) HandleCall(ctx context.Context, ping *testpb.Ping) (proto.Messa
 			pr.seen <- report(ctx)
 			return &testpb.Pong{}, nil
 		})
+	case 4:
+		return nil, replyError{ctx}
 	}
 	return &testpb.Pong{}, nil
+}
+
+// proc formats the error after HandleCall has returned.
+type replyError struct{ context.Context }
+
+func (e replyError) Error() string { return fmt.Sprint(e.Err()) }
+
+// Guards I23.
+func TestCallContextEndsBeforeReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := proctest.New(t, "a").Node("a")
+		addr, err := n.Spawn(actor.Run(&probe{seen: make(chan handled, 2)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := addr.Call[*testpb.Pong](t.Context(), n, &testpb.Ping{N: 4}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("context when formatting the reply: %v", err)
+		}
+	})
 }
 
 // Guards I23.

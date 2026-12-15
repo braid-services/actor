@@ -162,18 +162,22 @@ both.
 ## Supervisors
 
 `Supervise(n, Spec)` starts a supervisor process and its children, in order,
-and returns once they have all started, or with the first error after
-stopping those started. A supervisor is the part of OTP an application gets
-wrong most easily over bare processes: in what order to stop and start, how
+and returns once they have all started. If a child fails to start,
+`Node.Wait` on the supervisor ensures it has stopped its children and
+freed its own name before the error reaches the caller.
+
+A supervisor is the part of OTP an application gets wrong most easily
+over bare processes: in what order to stop and start, how
 often to give up, and when an old process is gone. A child supervisor is a
 child like any other (`ChildSupervisor`), so a tree is built by nesting
 `Spec`s.
 
 `Spec` is plain data and `ChildSpec` is built by `Child`, `ChildFunc` or
 `ChildSupervisor`, which hold what starts the child: Go functions, so a spec
-is checked whole before anything starts (I14) rather than failing half-way
-through a tree. `Child` builds a fresh handler for each start (I16): a
-restart begins from a clean state, which is the point of restarting, and
+is checked whole before anything starts (I14). `ChildSupervisor` copies the
+children and factories so a later start uses the same tree. `Child` builds
+a fresh handler for each start (I16): a restart begins from a clean
+state, which is the point of restarting, and
 reusing one handler across starts is the mistake it rules out. `ChildFunc`
 runs a plain process function, for a child that is not a handler loop;
 `Child` is `ChildFunc` over `Run`. `ChildSpec`'s fields are exported so a
@@ -191,14 +195,17 @@ restarts (I01), and `Permanent`, `Transient` and `Temporary` whether it does
 restart as at the end (I02), so a child may rely on those before it: they
 started first and stop last. A group restart brings back what was running
 and nothing more (I05): a transient child that had ended normally stays
-ended, and a temporary one is stopped for good.
+ended, and a temporary one is stopped for good. If a process has already left
+the registry, the supervisor keeps its monitor and waits for the reason
+in its `Down`. A restart due for that child counts as part of the group.
 
 `MaxRestarts` within `Within`, 3 in 5s by default, bound how often a
 supervisor restarts before it gives up and ends with `ReasonMaxRestarts`
 (I04). The reason is abnormal, so the supervisor above restarts this one,
 and failure escalates up the tree until a level that can recover, or the
-top, which ends. A restart that fails to start a child counts as another, so
-one that keeps failing ends the supervisor rather than spinning.
+top, which ends. A failed start counts as another restart. Slow retries
+can outlast the window, so they run in a loop that checks for exit before
+each start.
 
 A child is spawned monitored and linked to its supervisor, before it runs
 (I06), with `SpawnMonitor` and `proc.LinkParent`: its exit is seen with its
@@ -251,8 +258,10 @@ child told to exit may be calling it, from a `Terminate` say: the child
 waits for the answer, the supervisor for the child. Every supervisor above
 waits for this one in turn. So while it waits, the supervisor takes what is
 queued, to handle after the wait, and once the wait has lasted `busyAfter`
-(100ms), and not before, answers the calls among it with `ErrBusy` (I09). A
-quick stop answers every call; a slow one frees its callers, which may try
+(100ms), and not before, answers calls with `ErrBusy` (I09), including
+calls held for a child's `Down`. It checks for exit and timeout between
+messages, even when the mailbox never empties. A quick stop answers
+every call; a slow one frees its callers, which may try
 again. A handler that calls `StartChild`, `StopChild` or `Children` passes
 its `ctx`, which ends when its process is told to exit, so a supervisor
 that is stopping it does not wait on a call it cannot give up.
@@ -334,6 +343,10 @@ the call is answered `ErrWorkersBusy` at once (I19): waiting for a place
 would hold up the actor, and deadlock it when a worker calls it back. The
 error says the call was never handled, so making it again cannot run it
 twice.
+
+A spawn hook may panic even though proc still starts the worker. The
+worker waits for `Spawn` to return successfully before running fn. On
+failure or panic, `ReplyLater` returns the place itself.
 
 `fn`'s `ctx` is the call's context over the worker's: the call's metadata
 and deadline, ended when the worker is told to exit, and `proc.Self` of it

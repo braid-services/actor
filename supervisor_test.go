@@ -393,6 +393,7 @@ func TestChildIgnoringExit(t *testing.T) {
 	})
 }
 
+// Guards I07.
 func TestStartFailures(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
@@ -400,14 +401,15 @@ func TestStartFailures(t *testing.T) {
 		// A name already taken: Supervise fails and stops what it started.
 		_, _ = n.Spawn(worker, proc.WithName("taken"))
 		_, err := actor.Supervise(n, actor.Spec{Children: []actor.ChildSpec{
-			actor.ChildFunc("first", worker), actor.ChildFunc("taken", worker),
-		}})
+			actor.ChildFunc("first", draining(time.Second)), actor.ChildFunc("taken", worker),
+		}}, proc.WithName("super"))
 		if err == nil || !strings.Contains(err.Error(), `start child 1, "taken"`) {
 			t.Fatalf("got %v", err)
 		}
-		settle()
-		if _, ok := n.Whereis("first"); ok {
-			t.Fatal("first child left running")
+		for _, name := range []string{"first", "super"} {
+			if _, err := n.Spawn(worker, proc.WithName(name)); err != nil {
+				t.Fatalf("reusing %q after failed startup: %v", name, err)
+			}
 		}
 		// A nested supervisor that cannot start fails its parent's start too.
 		_, err = actor.Supervise(n, actor.Spec{Children: []actor.ChildSpec{
@@ -416,6 +418,24 @@ func TestStartFailures(t *testing.T) {
 		if err == nil {
 			t.Fatal("nested start failure not reported")
 		}
+		if _, err := n.Spawn(worker, proc.WithName("inner")); err != nil {
+			t.Fatalf("reusing a failed subtree's name: %v", err)
+		}
+	})
+}
+
+// Guards I14.
+func TestChildSupervisorKeepsTheValidatedSpec(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := proctest.New(t, "a").Node("a")
+		spec := actor.Spec{Children: []actor.ChildSpec{actor.ChildFunc("leaf", worker)}, Factories: map[string]actor.Factory{}}
+		child := actor.ChildSupervisor("branch", spec)
+		spec.Children[0] = actor.ChildSpec{}
+		spec.Factories["bad"] = actor.Factory{}
+		if _, err := actor.Supervise(n, actor.Spec{Children: []actor.ChildSpec{child}}); err != nil {
+			t.Fatal(err)
+		}
+		pidOf(t, n, "leaf")
 	})
 }
 
@@ -434,6 +454,9 @@ func TestSpecValidation(t *testing.T) {
 		for _, spec := range []actor.Spec{
 			{Children: []actor.ChildSpec{x, {Name: "raw"}}},
 			{Children: []actor.ChildSpec{x, x}},
+			{Children: []actor.ChildSpec{x, actor.ChildSupervisor("bad", actor.Spec{Strategy: 3})}},
+			{Children: []actor.ChildSpec{x, actor.ChildSupervisor("bad", actor.Spec{Children: []actor.ChildSpec{x}})}},
+			{Within: -time.Second},
 			{Strategy: 3},
 			{AutoShutdown: 3},
 			{Children: []actor.ChildSpec{x.WithRestart(3)}},
@@ -446,6 +469,7 @@ func TestSpecValidation(t *testing.T) {
 				t.Errorf("accepted %+v", spec)
 			}
 		}
+		synctest.Wait()
 		if started.Load() != 0 {
 			t.Fatalf("%d children of refused specs started", started.Load())
 		}
@@ -549,6 +573,113 @@ func (g *exitGate) OnExit(info proc.Info, _ string) {
 		close(g.entered)
 		<-g.release
 	}
+}
+
+func holdExit(t *testing.T, name string) (*proc.Node, *exitGate) {
+	t.Helper()
+	g := &exitGate{name: name, entered: make(chan struct{}), release: make(chan struct{})}
+	g.armed.Store(true)
+	n := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(proc.Hooks{OnExit: g.OnExit})}, "a").Node("a")
+	return n, g
+}
+
+// Guards I05, I13.
+func TestGroupRestartWaitsForExitReason(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		restart     actor.Restart
+		significant bool
+		exit        int64
+	}{
+		{"normal", actor.Transient, false, 0},
+		{"abnormal", actor.Transient, false, -1},
+		{"significant", actor.Transient, true, 0},
+		{"temporary", actor.Temporary, true, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				n, g := holdExit(t, "gone")
+				sup, err := actor.Supervise(n, actor.Spec{
+					Strategy: actor.OneForAll, AutoShutdown: actor.AnySignificant, MaxRestarts: 1,
+					Children: []actor.ChildSpec{
+						actor.ChildFunc("before", worker),
+						actor.ChildFunc("gone", worker).WithRestart(tc.restart).WithSignificant(tc.significant),
+						actor.ChildFunc("crasher", worker),
+					},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				downs := watch(t, n, sup)
+				before := pidOf(t, n, "before")
+				first, other := pidOf(t, n, "gone"), pidOf(t, n, "crasher")
+				send(t, n, "gone", tc.exit)
+				<-g.entered
+				send(t, n, "crasher", -1)
+				synctest.Wait()
+				_, early := n.Whereis("gone")
+				lateStop := actor.StopChild(t.Context(), n, sup, first)
+				close(g.release)
+				if lateStop == nil {
+					t.Fatal("stopped a child awaiting its exit reason")
+				}
+				if early {
+					t.Fatal("restarted before the first child's Down")
+				}
+				if tc.significant {
+					if d := within(t, downs); d.Reason != proc.ReasonShutdown {
+						t.Fatalf("supervisor exited with %q", d.Reason)
+					}
+					return
+				}
+				restarted(t, n, "before", before)
+				restarted(t, n, "crasher", other)
+				if tc.exit < 0 {
+					restarted(t, n, "gone", first)
+				} else if _, alive := n.Whereis("gone"); alive {
+					t.Fatal("restarted a finished transient child")
+				}
+			})
+		})
+	}
+}
+
+// A slow retry outlives the intensity window. Exit must still end it.
+// Guards I04.
+func TestExitDuringSlowRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n, g := holdExit(t, "crasher")
+		var starts atomic.Int32
+		slow := func(p *P) error {
+			starts.Add(1)
+			return draining(time.Second)(p)
+		}
+		sup, err := actor.Supervise(n, actor.Spec{
+			Strategy: actor.OneForAll, Within: 500 * time.Millisecond, MaxRestarts: 1,
+			Children: []actor.ChildSpec{actor.ChildFunc("slow", slow), actor.ChildFunc("crasher", worker)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		send(t, n, "crasher", -1)
+		<-g.entered
+		blocker, err := n.Spawn(worker, proc.WithName("crasher"))
+		close(g.release)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2500 * time.Millisecond)
+		before := starts.Load()
+		if err := n.Exit(t.Context(), sup, "bye"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Second)
+		_, alive := n.Process(sup)
+		_ = n.Exit(t.Context(), blocker, "done")
+		if before != 3 || starts.Load() != before || alive {
+			t.Fatalf("starts before Exit: %d, after: %d, alive: %v", before, starts.Load(), alive)
+		}
+	})
 }
 
 // A start of a name whose child has gone, its Down still to come, is held,

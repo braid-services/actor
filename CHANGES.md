@@ -5,6 +5,20 @@ fixed. A change to `braid.actor.v1`, the messages supervisors are called
 with, says whether nodes of the last release and the new one can call each
 other's supervisors.
 
+## Unreleased
+
+- A failed `Supervise` waits for rollback and release of its name. Specs
+  are checked down the tree before startup. `ChildSupervisor` copies its
+  children and factories. Use zero for the default restart window, not a
+  negative `Within`, which is now refused.
+- Group restarts respect a child's exit reason even when its `Down` is
+  late. Slow retries stop on supervisor exit. Mailbox traffic no longer
+  postpones shutdown indefinitely, and a slow stop answers calls held
+  for a `Down` with `ErrBusy`.
+- `Terminate` sees an exit requested during a handler, and call contexts
+  end before the reply is sent. A panicking spawn hook no longer lets a
+  worker run without a place.
+
 ## v0.5.0 (2026-12-12)
 
 For braid.services/proc v0.5.0, whose wire is new: a cluster moves to it all

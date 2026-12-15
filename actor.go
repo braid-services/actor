@@ -200,17 +200,18 @@ func loop[M proto.Message](h any, calls CallHandler[M], messages Handler[M]) fun
 			err = errGoexit // what a handler that calls runtime.Goexit leaves
 			defer func() {
 				ctx := context.WithoutCancel(p.Context())
-				if r := recover(); r != nil {
-					term.Terminate(ctx, fmt.Errorf("panic: %v", r))
+				r := recover()
+				cause := err
+				// An exit asked for first is the reason, as it is the process's.
+				if ee, ok := errors.AsType[*proc.ExitError](context.Cause(p.Context())); ok {
+					cause = ee
+				} else if r != nil {
+					cause = fmt.Errorf("panic: %v", r)
+				}
+				term.Terminate(ctx, cause)
+				if r != nil {
 					panic(r)
 				}
-				if errors.Is(err, errGoexit) {
-					// An exit asked for first is the reason, as it is the process's.
-					if ee, ok := errors.AsType[*proc.ExitError](context.Cause(p.Context())); ok {
-						err = ee
-					}
-				}
-				term.Terminate(ctx, err)
 			}()
 		}
 		for {
@@ -281,11 +282,13 @@ func call[M proto.Message](p *proc.Process[M], calls CallHandler[M], m proc.Msg[
 		_ = m.Reply(nil, fmt.Errorf("actor: %s does not handle calls", reflect.TypeFor[M]()))
 		return nil
 	}
-	mctx, stop := m.Context(p.Context())
-	defer stop()
-	ctx, cancel := context.WithCancel(mctx)
-	defer cancel()
-	resp, err := calls.HandleCall(&callContext[M]{ctx, m}, m.Body)
+	resp, err := func() (proto.Message, error) {
+		mctx, stop := m.Context(p.Context())
+		defer stop()
+		ctx, cancel := context.WithCancel(mctx)
+		defer cancel()
+		return calls.HandleCall(&callContext[M]{ctx, m}, m.Body)
+	}()
 	switch {
 	case errors.Is(err, ErrNoReply):
 		return nil

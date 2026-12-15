@@ -88,6 +88,16 @@ func TestRunExits(t *testing.T) {
 			synctest.Wait()
 			_ = n.Exit(context.Background(), a, "bye")
 		}, "bye", "init; terminate: proc: exit: bye"},
+		{"exit, then ctx.Err", func(n *proc.Node, a proc.Addr[*testpb.Ping]) {
+			_ = a.Send(context.Background(), n, &testpb.Ping{N: -7})
+			synctest.Wait()
+			_ = n.Exit(context.Background(), a, "bye")
+		}, "bye", "init; terminate: proc: exit: bye"},
+		{"exit, then panic", func(n *proc.Node, a proc.Addr[*testpb.Ping]) {
+			_ = a.Send(context.Background(), n, &testpb.Ping{N: -8})
+			synctest.Wait()
+			_ = n.Exit(context.Background(), a, "bye")
+		}, "bye", "init; terminate: proc: exit: bye"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
