@@ -39,6 +39,7 @@ test named was written or extended then, and fails with the edit.
 - [I22](#i22-serve-runs-a-contracts-handler-as-run-runs-a-handler): Serve runs a contract's handler as Run runs a Handler
 - [I23](#i23-a-handlers-context-is-its-messages): A handler's context is its message's
 - [I24](#i24-a-handler-method-of-another-signature-is-refused): A handler method of another signature is refused
+- [I25](#i25-children-waits-for-the-exit-of-a-gone-child): Children waits for the exit of a gone child
 
 ## I01 The strategy says which children restart
 
@@ -88,12 +89,12 @@ with a reason other than `normal` and `shutdown`, a temporary one never.
 
 A supervisor that would restart more than `MaxRestarts` times within
 `Within` ends instead, with `ReasonMaxRestarts`, which is abnormal, so its
-own supervisor restarts it. A restart that fails to start a child counts as
-another, so one that keeps failing ends the supervisor too.
+own supervisor restarts it. Each failed start counts as another restart.
+Retries can outlast the window; they stop when the supervisor is told to exit.
 
 - **Enforced by:** `restart` (`history`), `resume`
 - **Guards:** TestIntensityAndEscalation, TestIntensityWindow,
-  TestNoRestartsAllowed, TestFailedRestartEndsSupervisor
+  TestNoRestartsAllowed, TestFailedRestartEndsSupervisor, TestExitDuringSlowRestart
 - **Broken on purpose:** one restart more was allowed:
   TestIntensityAndEscalation, TestFailedRestartEndsSupervisor. No restart
   left the window: TestIntensityWindow hung. A failed start ended the
@@ -109,10 +110,10 @@ that were running when it stopped them: a transient child that had ended
 normally stays ended, and a temporary one is stopped for good. What it owes
 stays owed when a start fails, so the retry brings back the whole group.
 
-- **Enforced by:** `restart` (`pending`)
+- **Enforced by:** `restart` and `exited` (`pending`, the original monitor)
 - **Guards:** TestOneForAllKeepsFinishedChildrenFinished,
   TestGroupRestartForgetsTemporaryChildren,
-  TestFailedRestartBringsBackTheWholeGroup
+  TestFailedRestartBringsBackTheWholeGroup, TestGroupRestartWaitsForExitReason
 - **Broken on purpose:** every child but the temporary ones was owed a
   start, running or not: TestOneForAllKeepsFinishedChildrenFinished. Every
   running child was, temporary ones too:
@@ -145,12 +146,14 @@ Stopping a child tells it to exit with `shutdown` and waits until it is
 gone, up to its `Shutdown`: the `Spec`'s for a worker, 5s unless set, and
 `Infinity` for a child supervisor, whose subtree stops in order. A
 supervisor that ends, for any reason, stops all its children first.
+A failed start returns only after the supervisor has exited.
 
 - **Enforced by:** `stop`, `shutdownOf`, `await`, `run` (its deferred
-  `stopAll`)
+  `stopAll`), `startSupervisor` (`Node.Wait`)
 - **Guards:** TestChildShutdown, TestDefaultShutdown,
   TestSupervisorExitStopsChildren, TestSubtreeStopsBeforeItRestarts,
-  TestStartAndStopAChildSupervisor
+  TestStartAndStopAChildSupervisor, TestStartFailures,
+  TestBusyMailboxDoesNotExtendShutdown
 - **Broken on purpose:** `stop` did not wait: TestChildShutdown,
   TestDefaultShutdown, TestSubtreeStopsBeforeItRestarts and 5 others, then
   the package hung. `await` did not return once the child was gone, only at
@@ -209,14 +212,15 @@ registry, its name free (proc's I34).
 
 While it waits for a child to exit, a supervisor takes what is queued, to
 handle after the wait. Once the wait has lasted `busyAfter` (100ms), and
-not before, it answers the calls among it with `ErrBusy`, and keeps the
-rest: a child that calls its supervisor as it exits holds up no chain of
-supervisors, a quick stop answers every call, and a child's exit during a
-long wait is handled after it.
+not before, it answers calls, including any held for a `Down`, with
+`ErrBusy` and keeps the rest. A child calling its supervisor as it exits
+holds up no chain of supervisors, a quick stop answers every call, and
+a child's exit during a long wait is handled after it.
 
-- **Enforced by:** `await`, `drain`
+- **Enforced by:** `await`, `refuseCalls`
 - **Guards:** TestChildCallingItsSupervisorWhileItExits,
-  TestCallsDuringAQuickStop, TestADownDuringALongWaitIsHandledAfter
+  TestCallsDuringAQuickStop, TestADownDuringALongWaitIsHandledAfter,
+  TestHeldCallDuringStop
 - **Broken on purpose:** `drain` never answered `ErrBusy`:
   TestChildCallingItsSupervisorWhileItExits. It did at once:
   TestCallsDuringAQuickStop, TestChildCallingItsSupervisorWhileItExits.
@@ -286,7 +290,7 @@ is restarted.
 - **Enforced by:** `exited`, `significantLeft`
 - **Guards:** TestSignificantChildren,
   TestSignificantChildrenAddedOrStopped,
-  TestAllSignificantCountsAChildDueToRestart
+  TestAllSignificantCountsAChildDueToRestart, TestGroupRestartWaitsForExitReason
 - **Broken on purpose:** `AnySignificant` waited for every significant
   child: nothing failed; TestSignificantChildren's case gained a second
   one. A significant child a restart owed a start was not counted: nothing
@@ -296,16 +300,16 @@ is restarted.
 
 ## I14 A spec is checked whole before anything starts
 
-`Supervise`, `StartChild` and `StartChildFrom` check a spec before they
-start anything, and refuse it with an error: an enum value out of range, a
-negative `Shutdown` other than `Infinity`, two children of one name (one
-of the `Spec`'s that has ended for good included), a significant child
-that is permanent or under a supervisor with no `AutoShutdown`, a child
-spec or a factory not built by this package.
+`Supervise`, `StartChild` and `StartChildFrom` check a spec, its subtrees
+included, before they start anything. They refuse a negative `Within`, an
+enum value out of range, a negative `Shutdown` other than `Infinity`, two
+children of one name (a finished child of the `Spec` included), a
+significant child that is permanent or under a supervisor with no
+`AutoShutdown`, a child spec or a factory not built by this package.
 
 - **Enforced by:** `Spec.validate`, `validateChild`
 - **Guards:** TestSpecValidation, TestFactoryValidation,
-  TestAFinishedChildKeepsItsName
+  TestAFinishedChildKeepsItsName, TestChildSupervisorKeepsTheValidatedSpec
 - **Broken on purpose:** `Supervise` checked nothing: TestSpecValidation,
   TestFactoryValidation. A permanent child could be significant:
   TestSpecValidation. Two children could share a name: nothing failed, as
@@ -378,9 +382,8 @@ and goes on. `Run` panics for a `CallsOnly` handler without `HandleCall`.
 `Workers`, and past that answers `ErrWorkersBusy` at once, never waiting:
 waiting would hold up the actor, and deadlock it when a worker calls it
 back. A worker is linked to its actor. A panic in fn answers the call
-"panic: …". A worker that cannot be spawned gives its place back, and so
-does a spawn that panics, once, whether proc had started the worker, which
-then gives nothing back, or not.
+"panic: …". If spawning fails or panics, the caller gives the place back
+once and fn never runs, even if proc starts the worker.
 
 - **Enforced by:** `Workers.ReplyLater`
 - **Guards:** TestReplyLaterAnswersBesideTheActor, TestWorkersLabel,
@@ -465,7 +468,7 @@ call's over the parent it is given.
 - **Enforced by:** `message`, `call` (its cancel) and `callContext`,
   `Later`, `Pending.Reply`, `Pending.Context`; `Workers.ReplyLater`
   (`callOf`)
-- **Guards:** TestAHandlersContextIsItsMessages
+- **Guards:** TestAHandlersContextIsItsMessages, TestCallContextEndsBeforeReply
 - **Broken on purpose:** `message` handed the actor's `Context`:
   TestAHandlersContextIsItsMessages. `call` handed the message's context
   without the call: TestRunLifecycle hung, its call answered later never
@@ -501,7 +504,7 @@ a child returns, with its reason or `ErrNoProc`, the child is out of the
 registry (proc's I34), and `Children` lists what replaced it.
 
 - **Enforced by:** `run` handles a `Down` with `exited` before the next
-  message; `restart` starts the child again (`resume`) before it returns;
+  message; `exited` resumes any pending starts before returning;
   `whichChildren` holds the call, and `answerHeld` answers it after each
   `Down`
 - **Guards:** TestACallAfterAChildsExitSeesItRestarted,

@@ -63,6 +63,12 @@ func (c *counter) HandleMessage(ctx context.Context, ping *testpb.Ping) error {
 	case -6: // waits to be told to exit, then calls Goexit
 		<-ctx.Done()
 		runtime.Goexit()
+	case -7:
+		<-ctx.Done()
+		return ctx.Err()
+	case -8:
+		<-ctx.Done()
+		panic("interrupted")
 	}
 	c.count++
 	return nil

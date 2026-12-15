@@ -101,17 +101,21 @@ func (w *Workers) ReplyLater[R proto.Message](ctx context.Context, fn func(ctx c
 	default:
 		return ErrWorkersBusy
 	}
-	// The place is given back once: by the worker as it answers, or here when
-	// the spawn fails, or panics, which it may do before proc has started the
-	// worker or after, in a hook.
-	free := sync.OnceFunc(func() { <-w.slots })
+	// proc can start the worker even if a spawn hook panics. Only a
+	// successful Spawn hands it the place and the work.
+	ready := make(chan bool, 1)
+	spawned := false
 	defer func() {
-		if r := recover(); r != nil {
-			free()
-			panic(r)
+		if !spawned {
+			<-w.slots
 		}
+		ready <- spawned
 	}()
 	_, err := proc.Self(ctx).Spawn(func(wp *proc.Process[proto.Message]) error {
+		if !<-ready {
+			return nil
+		}
+		free := sync.OnceFunc(func() { <-w.slots })
 		answer := func(resp proto.Message, err error) {
 			free()
 			_ = c.reply(resp, err) // a call is answered once: a later Reply is dropped
@@ -129,9 +133,9 @@ func (w *Workers) ReplyLater[R proto.Message](ctx context.Context, fn func(ctx c
 		return nil
 	}, proc.WithLabel(w.label), proc.LinkParent())
 	if err != nil {
-		free()
 		return err
 	}
+	spawned = true
 	return ErrNoReply
 }
 

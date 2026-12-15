@@ -11,4 +11,4 @@
 # marked on their line instead: //nomutant:<type> <reason>.
 
 # A log record dropped: logs are not part of what the package promises.
-fb4053a38a2f18a2  supervisor.go resume restart failed: drops a log record only
+626729f89832af9c  supervisor.go resume restart failed: drops a log record only
