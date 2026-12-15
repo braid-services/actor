@@ -1,7 +1,9 @@
 package actor
 
 import (
+	"context"
 	"errors"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -20,14 +22,14 @@ func TestStaleDownIsIgnored(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := &supervisor{kids: []*kid{
 			{spec: ChildSpec{Name: "stopped"}, ref: proc.Ref{ID: 1}},
-			{spec: ChildSpec{Name: "replaced"}, ref: proc.Ref{ID: 3}, running: true},
+			{spec: ChildSpec{Name: "replaced"}, ref: proc.Ref{ID: 3}, state: running},
 		}}
 		for _, ref := range []proc.Ref{{ID: 1}, {ID: 2}} {
 			if err := s.exited(proc.Down{Ref: ref, Reason: "crash"}); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if !s.kids[1].running {
+		if s.kids[1].state != running {
 			t.Fatal("a stale Down touched a running child")
 		}
 	})
@@ -302,6 +304,48 @@ func TestChildrenWaitsForTheDownOfAGoneChild(t *testing.T) {
 			if len(kids) == 0 || kids[0].PID.IsZero() || kids[0].PID == first {
 				t.Fatalf("room was %v; Children answered %+v", first, kids)
 			}
+		}
+	})
+}
+
+// workerCall records the occupied places at each attempt, before proc drops duplicates.
+type workerCall struct {
+	w        *Workers
+	occupied []int
+}
+
+func (*workerCall) context(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithCancel(parent)
+}
+
+func (c *workerCall) reply(proto.Message, error) error {
+	c.occupied = append(c.occupied, len(c.w.slots))
+	return nil
+}
+
+// Guards I19.
+func TestWorkerReleasesBeforeItsOnlyReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := proctest.New(t, "a").Node("a")
+		c := &workerCall{w: NewWorkers(1)}
+		started := make(chan error, 1)
+		_, err := n.Spawn(func(p *proc.Process[proto.Message]) error {
+			ctx := context.WithValue(p.Context(), callKey{}, c)
+			started <- c.w.ReplyLater(ctx, func(context.Context) (*emptypb.Empty, error) {
+				return &emptypb.Empty{}, nil
+			})
+			<-p.Context().Done()
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := <-started; !errors.Is(err, ErrNoReply) {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if !slices.Equal(c.occupied, []int{0}) {
+			t.Fatalf("occupied at each reply: %v, want [0]", c.occupied)
 		}
 	})
 }

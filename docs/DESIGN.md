@@ -25,7 +25,6 @@ release by release.
 - [Children from anywhere](#children-from-anywhere)
 - [Workers](#workers)
 - [What was left out](#what-was-left-out)
-- [Open work](#open-work)
 
 ## Principles
 
@@ -112,10 +111,10 @@ context, so none saw the caller's deadline.
   `DownHandler` and `ExitedHandler` lost their type parameter, which only
   the process used, so a contract's handler embeds none of `M`.
 - **A method of another signature is refused.** The loop finds the
-  optional methods by type assertion, so a handler whose `Init` kept
-  v0.2's signature would compile and never be initialized. `Run` and
-  `Serve` panic for a method named as an optional interface's that takes
-  a `*proc.Process` first, v0.2's form, and does not implement it (I24).
+  optional methods by type assertion. Without a check, an `Init` that kept
+  v0.2's signature would compile and never run. Only if the assertion fails
+  does `optional` look up the method. `Run` and `Serve` panic if it takes
+  a `*proc.Process` first, v0.2's form (I24).
   Any other method of the name is the handler's own: an embedded
   `list.List` brings an `Init`, which the lifecycle has no claim to.
 
@@ -196,8 +195,9 @@ restart as at the end (I02), so a child may rely on those before it: they
 started first and stop last. A group restart brings back what was running
 and nothing more (I05): a transient child that had ended normally stays
 ended, and a temporary one is stopped for good. If a process has already left
-the registry, the supervisor keeps its monitor and waits for the reason
-in its `Down`. A restart due for that child counts as part of the group.
+the registry, the supervisor keeps its monitor (`awaitingDown`). The
+reason in its `Down` decides whether it stays stopped or joins the restart
+(`pending`), without counting another restart.
 
 `MaxRestarts` within `Within`, 3 in 5s by default, bound how often a
 supervisor restarts before it gives up and ends with `ReasonMaxRestarts`
@@ -356,9 +356,10 @@ Workers are processes, not goroutines: linked to the actor, so they are told
 to exit with it, and a function that watches its context ends then; seen by
 `Node.Processes`, profiles and metrics under their label; and their panics
 are proc's to report, after the call is answered "panic: …". A worker's
-place is free before its answer goes, so a caller that has the answer finds
-the place free. `Label` is for those listings: answers of different kinds, a
-tool's name say, are told apart by their label while sharing one bound.
+one deferred reply frees its place before sending the answer, so a caller
+that has the answer finds the place free. `Label` is for those listings:
+answers of different kinds, a tool's name say, are told apart by their
+label while sharing one bound.
 
 ## What was left out
 
@@ -372,9 +373,3 @@ tool's name say, are told apart by their label while sharing one bound.
 - **`gen_statem` and `gen_event`.** A state machine is a handler whose
   struct holds its state; an event manager is a process that sends to its
   subscribers. Both are a few lines over `Run` and proc.
-
-## Open work
-
-- A worker's place is freed before its answer by the order of two lines in
-  `answer`, which no test can check (INVARIANTS.md, What this map leaves
-  open).

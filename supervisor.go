@@ -260,6 +260,12 @@ func (s Spec) validate(seen map[string]bool) error {
 		return fmt.Errorf("actor: Shutdown %v is neither positive nor Infinity", s.Shutdown)
 	}
 	for i, c := range s.Children {
+		if c.Name != "" {
+			if seen[c.Name] {
+				return fmt.Errorf("actor: child %d: two children named %q", i, c.Name)
+			}
+			seen[c.Name] = true
+		}
 		if err := s.validateChild(c, seen); err != nil {
 			return fmt.Errorf("actor: child %d: %w", i, err)
 		}
@@ -275,25 +281,19 @@ func (s Spec) validate(seen map[string]bool) error {
 	return nil
 }
 
-// validateChild checks c and records the names in its subtree.
+// validateChild checks c after its name has been reserved.
 func (s Spec) validateChild(c ChildSpec, seen map[string]bool) error {
-	label := labelOf(c.Name)
 	switch {
 	case c.start == nil:
 		return errors.New("build it with Child, ChildFunc or ChildSupervisor")
-	case c.Name != "" && seen[c.Name]:
-		return fmt.Errorf("two children named %q", c.Name)
 	case int(c.Restart) >= len(restarts):
-		return fmt.Errorf("%s: unknown %v", label, c.Restart)
+		return fmt.Errorf("%s: unknown %v", labelOf(c.Name), c.Restart)
 	case c.Shutdown < 0 && c.Shutdown != Infinity:
-		return fmt.Errorf("%s: Shutdown %v is neither positive nor Infinity", label, c.Shutdown)
+		return fmt.Errorf("%s: Shutdown %v is neither positive nor Infinity", labelOf(c.Name), c.Shutdown)
 	case c.Significant && c.Restart == Permanent:
-		return fmt.Errorf("%s: a permanent child cannot be significant", label)
+		return fmt.Errorf("%s: a permanent child cannot be significant", labelOf(c.Name))
 	case c.Significant && s.AutoShutdown == NoAutoShutdown:
-		return fmt.Errorf("%s: significant, but the supervisor has no AutoShutdown", label)
-	}
-	if c.Name != "" {
-		seen[c.Name] = true
+		return fmt.Errorf("%s: significant, but the supervisor has no AutoShutdown", labelOf(c.Name))
 	}
 	if c.subtree != nil {
 		return c.subtree.validate(seen)
@@ -514,13 +514,21 @@ func Children(ctx context.Context, from proc.Caller, sup proc.Target) ([]ChildIn
 	return out, nil
 }
 
+type childState uint8
+
+const (
+	stopped childState = iota
+	running
+	awaitingDown // a group restart needs the original exit reason
+	pending      // a restart owes this child a start
+)
+
 type kid struct {
 	spec     ChildSpec
 	pid      proc.PID
 	ref      proc.Ref
-	running  bool
-	pending  bool // a restart owes it a start, subject to its Down if still marked running
-	dynamic  bool // added by StartChild: forgotten once it will not run again
+	state    childState
+	dynamic  bool // forgotten once it will not run again
 	restarts int
 	// left is the child's previous process, if it outlived its Shutdown
 	// and still holds the child's name; leftRef monitors it. A restart
@@ -532,8 +540,19 @@ type kid struct {
 
 func (k *kid) name() string { return cmp.Or(k.spec.Name, k.pid.String()) }
 
-// over reports whether k, a child StartChild added, will not run again.
-func (k *kid) over() bool { return k.dynamic && !k.running && !k.pending }
+func (k *kid) over() bool { return k.dynamic && k.state == stopped }
+
+// monitored reports whether the original Down still decides the child's fate.
+func (k *kid) monitored() bool { return k.state == running || k.state == awaitingDown }
+
+// gone reports whether the process has exited but its Down is still due.
+func (s *supervisor) gone(k *kid) bool {
+	if !k.monitored() {
+		return false
+	}
+	_, alive := s.p.Node().Process(k.pid)
+	return !alive
+}
 
 // supervisor state is touched only by its own process's goroutine,
 // including inspect, which proc runs inside Receive.
@@ -647,7 +666,7 @@ func (s *supervisor) start(k *kid) error {
 	if err != nil {
 		return err
 	}
-	k.pid, k.ref, k.running, k.pending = pid, ref, true, false
+	k.pid, k.ref, k.state = pid, ref, running
 	return nil
 }
 
@@ -702,42 +721,45 @@ func (s *supervisor) build(r *actorv1.StartFrom) (ChildSpec, error) {
 // Down still queued, is held, and answered afresh (answerHeld) after the
 // next Down, or StopChild that forgets a child. A call for a name held past
 // its Shutdown (kid.left) is not held, as that process may never exit and
-// may be the caller: one for a child StartChild added is ErrBusy, and one
-// for a Spec's goes to add, which refuses it.
+// may be the caller.
 func (s *supervisor) startChild(m proc.Msg[proto.Message], spec ChildSpec) {
-	if i := slices.IndexFunc(s.kids, func(k *kid) bool { return k.spec.Name == spec.Name }); spec.Name != "" && i >= 0 {
-		k := s.kids[i]
-		if k.dynamic && !k.left.IsZero() {
-			_ = m.Reply(nil, ErrBusy) // forgotten, or restarted, once it exits
-			return
+	var named *kid
+	var busy bool
+	for _, k := range s.kids {
+		if spec.Name != "" && k.spec.Name == spec.Name {
+			named = k
 		}
-		if k.running {
-			if _, alive := s.p.Node().Process(k.pid); !alive {
-				s.held = append(s.held, heldControl{m: m, spec: spec})
-				return
-			}
-			_ = m.Reply(&actorv1.Started{Pid: k.pid.Proto(), Already: true}, nil)
-			return
+		if k.state == pending || k.state == awaitingDown {
+			busy = true
 		}
 	}
-	pid, err := s.add(spec)
-	if err != nil {
-		_ = m.Reply(nil, err)
-		return
+	switch {
+	case named != nil && s.gone(named):
+		s.held = append(s.held, heldControl{m: m, spec: spec})
+	case named != nil && named.state == running:
+		_ = m.Reply(&actorv1.Started{Pid: named.pid.Proto(), Already: true}, nil)
+	case busy || named != nil && named.dynamic:
+		_ = m.Reply(nil, ErrBusy)
+	case named != nil:
+		_ = m.Reply(nil, fmt.Errorf("actor: StartChild: two children named %q", spec.Name))
+	default:
+		pid, err := s.add(spec)
+		if err != nil {
+			_ = m.Reply(nil, err)
+			return
+		}
+		_ = m.Reply(&actorv1.Started{Pid: pid.Proto()}, nil)
 	}
-	_ = m.Reply(&actorv1.Started{Pid: pid.Proto()}, nil)
 }
 
-// add starts spec as a child StartChild adds.
+// add starts a child whose own name is free. Only a subtree has more names to check.
 func (s *supervisor) add(spec ChildSpec) (proc.PID, error) {
-	if slices.ContainsFunc(s.kids, func(k *kid) bool { return k.pending }) {
-		// Started now, it would come before children the restart owes a
-		// start.
-		return proc.PID{}, ErrBusy
-	}
-	seen := map[string]bool{}
-	for _, k := range s.kids {
-		seen[k.spec.Name] = true
+	var seen map[string]bool
+	if spec.subtree != nil {
+		seen = map[string]bool{spec.Name: true}
+		for _, k := range s.kids {
+			seen[k.spec.Name] = true
+		}
 	}
 	if err := s.spec.validateChild(spec, seen); err != nil {
 		return proc.PID{}, fmt.Errorf("actor: StartChild: %w", err)
@@ -750,22 +772,16 @@ func (s *supervisor) add(spec ChildSpec) (proc.PID, error) {
 	return k.pid, nil
 }
 
-// children is what Children answers: every child but those StopChild
-// stopped whose process is still exiting (see forget).
-// whichChildren answers a Children call, once the supervisor has handled
-// the exit of every running child whose process has gone (I25).
+// whichChildren waits for every gone child's Down (I25).
 func (s *supervisor) whichChildren(m proc.Msg[proto.Message]) {
-	n := s.p.Node()
-	if slices.ContainsFunc(s.kids, func(k *kid) bool {
-		_, alive := n.Process(k.pid)
-		return k.running && !alive
-	}) {
+	if slices.ContainsFunc(s.kids, s.gone) {
 		s.held = append(s.held, heldControl{m: m, which: true})
 		return
 	}
 	_ = m.Reply(s.children(), nil)
 }
 
+// children lists all but forgotten children whose processes are still exiting.
 func (s *supervisor) children() *actorv1.Children {
 	out := &actorv1.Children{}
 	for _, k := range s.kids {
@@ -774,12 +790,12 @@ func (s *supervisor) children() *actorv1.Children {
 		}
 		c := &actorv1.Child{
 			Name:       k.spec.Name,
-			Restarting: k.pending,
+			Restarting: k.state == pending,
 			Restart:    actorv1.Restart(k.spec.Restart) + 1,
 			Restarts:   uint32(k.restarts),
 			Supervisor: k.spec.subtree != nil,
 		}
-		if k.running {
+		if k.state == running {
 			c.Pid = k.pid.Proto()
 		}
 		out.Children = append(out.Children, c)
@@ -789,7 +805,7 @@ func (s *supervisor) children() *actorv1.Children {
 
 func (s *supervisor) stopChild(pid proc.PID) error {
 	for i, k := range s.kids {
-		if k.running && !k.pending && k.pid == pid {
+		if k.state == running && k.pid == pid {
 			s.stop(k)
 			if k.left.IsZero() {
 				s.kids = slices.Delete(s.kids, i, i+1)
@@ -813,22 +829,23 @@ func (s *supervisor) exited(d proc.Down) error {
 			k.left, k.leftRef = proc.PID{}, proc.Ref{}
 			return s.resume() // its name is free: a restart waiting on it goes on
 		}
-		if k.running && k.ref == d.Ref {
-			k.running = false
-			if restartable(k.spec.Restart, d.Reason) {
-				if !k.pending { // a group restart may already cover this exit
-					if err := s.restart(i); err != nil {
-						return err
-					}
-				}
-			} else {
-				k.pending = false
-				if k.spec.Significant && (s.spec.AutoShutdown == AnySignificant || !s.significantLeft()) {
-					return &proc.ExitError{Reason: proc.ReasonShutdown}
-				}
-			}
-			return s.resume()
+		if !k.monitored() || k.ref != d.Ref {
+			continue
 		}
+		switch {
+		case !restartable(k.spec.Restart, d.Reason):
+			k.state = stopped
+			if k.spec.Significant && (s.spec.AutoShutdown == AnySignificant || !s.significantLeft()) {
+				return &proc.ExitError{Reason: proc.ReasonShutdown}
+			}
+		case k.state == awaitingDown:
+			k.state = pending // already counted in the group
+		default:
+			if err := s.restart(i); err != nil {
+				return err
+			}
+		}
+		return s.resume()
 	}
 	return nil // a child already stopped or replaced
 }
@@ -836,7 +853,7 @@ func (s *supervisor) exited(d proc.Down) error {
 // significantLeft reports whether a significant child is running, or due
 // to run again.
 func (s *supervisor) significantLeft() bool {
-	return slices.ContainsFunc(s.kids, func(k *kid) bool { return k.spec.Significant && (k.running || k.pending) })
+	return slices.ContainsFunc(s.kids, func(k *kid) bool { return k.spec.Significant && k.state != stopped })
 }
 
 // forget drops the children StartChild added that will not run again, once
@@ -857,14 +874,10 @@ func restartable(r Restart, reason string) bool {
 
 // restart applies the strategy for child i, within the restart intensity.
 func (s *supervisor) restart(i int) error {
+	s.kids[i].state = pending
 	now := time.Now()
-	kept := s.history[:0]
-	for _, t := range s.history {
-		if now.Sub(t) < s.spec.Within {
-			kept = append(kept, t)
-		}
-	}
-	s.history = append(kept, now)
+	s.history = slices.DeleteFunc(s.history, func(t time.Time) bool { return now.Sub(t) >= s.spec.Within })
+	s.history = append(s.history, now)
 	if len(s.history) > s.spec.MaxRestarts {
 		s.p.Log().Error("restart intensity reached, giving up", "child", s.kids[i].name(),
 			"restarts", len(s.history), "within", s.spec.Within)
@@ -877,21 +890,19 @@ func (s *supervisor) restart(i int) error {
 	case RestForOne:
 		hi = len(s.kids)
 	}
-	// Only what was running comes back: a transient child that had already
-	// finished stays finished, and a temporary one is stopped for good. What
-	// this restart stops stays due until it starts again, so if a start
-	// fails, the retry still brings back the children after it.
-	for j := hi - 1; j >= lo; j-- {
-		k := s.kids[j]
-		if k.running {
-			if _, alive := s.p.Node().Process(k.pid); !alive {
-				// Keep the monitor: only its Down tells us whether to restart.
-				k.pending = true
-				continue
-			}
+	// Leave finished children stopped and earlier restart requests pending.
+	for _, k := range slices.Backward(s.kids[lo:hi]) {
+		if k.state != running {
+			continue
 		}
-		k.pending = k.pending || j == i || (k.running && k.spec.Restart != Temporary)
+		if s.gone(k) {
+			k.state = awaitingDown
+			continue
+		}
 		s.stop(k)
+		if k.spec.Restart != Temporary {
+			k.state = pending
+		}
 	}
 	return nil
 }
@@ -904,12 +915,13 @@ func (s *supervisor) resume() error {
 retry:
 	for {
 		for j, k := range s.kids {
-			switch {
-			case !k.pending:
+			switch k.state {
+			case running, stopped:
 				continue
-			case k.running:
-				return nil // awaiting the original Down
-			case !k.left.IsZero():
+			case awaitingDown:
+				return nil
+			}
+			if !k.left.IsZero() {
 				s.p.Log().Warn("restart waits for a child's previous process to exit", "child", k.name(), "pid", k.left)
 				return nil
 			}
@@ -933,8 +945,8 @@ retry:
 // process of theirs that still holds a name: a supervisor that replaces
 // this one starts its children under the same names.
 func (s *supervisor) stopAll() {
-	for i := len(s.kids) - 1; i >= 0; i-- {
-		s.stop(s.kids[i])
+	for _, k := range slices.Backward(s.kids) {
+		s.stop(k)
 	}
 	for _, k := range s.kids {
 		if !k.left.IsZero() {
@@ -947,10 +959,10 @@ func (s *supervisor) stopAll() {
 // shutdown time. A named child that outlives it is left behind, monitored:
 // see kid.left.
 func (s *supervisor) stop(k *kid) {
-	if !k.running {
+	if k.state != running {
 		return
 	}
-	k.running = false
+	k.state = stopped
 	s.p.Demonitor(k.ref)
 	_ = s.p.Exit(k.pid, proc.ReasonShutdown)
 	shutdown := s.shutdownOf(k)
@@ -1045,9 +1057,9 @@ func (s *supervisor) inspect() map[string]string {
 	for _, k := range s.kids {
 		state := "stopped"
 		switch {
-		case k.running:
+		case k.monitored():
 			state = k.pid.String()
-		case k.pending && !k.left.IsZero():
+		case k.state == pending && !k.left.IsZero():
 			state = "waiting " + k.left.String()
 		}
 		out["child."+k.name()] = state + " " + k.spec.Restart.String() + " restarts=" + strconv.Itoa(k.restarts)

@@ -603,8 +603,8 @@ func TestGroupRestartWaitsForExitReason(t *testing.T) {
 					Strategy: actor.OneForAll, AutoShutdown: actor.AnySignificant, MaxRestarts: 1,
 					Children: []actor.ChildSpec{
 						actor.ChildFunc("before", worker),
-						actor.ChildFunc("gone", worker).WithRestart(tc.restart).WithSignificant(tc.significant),
 						actor.ChildFunc("crasher", worker),
+						actor.ChildFunc("gone", worker).WithRestart(tc.restart).WithSignificant(tc.significant),
 					},
 				})
 				if err != nil {
@@ -619,7 +619,12 @@ func TestGroupRestartWaitsForExitReason(t *testing.T) {
 				synctest.Wait()
 				_, early := n.Whereis("gone")
 				lateStop := actor.StopChild(t.Context(), n, sup, first)
+				// Only the last child's Down still holds up the restart.
+				_, startErr := actor.StartChild(t.Context(), n, sup, actor.ChildFunc("", worker))
 				close(g.release)
+				if !errors.Is(startErr, actor.ErrBusy) {
+					t.Fatalf("StartChild before the last Down: %v", startErr)
+				}
 				if lateStop == nil {
 					t.Fatal("stopped a child awaiting its exit reason")
 				}

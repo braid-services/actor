@@ -180,8 +180,8 @@ it. The rules most easily broken:
   name of a child `StartChild` added whose old process holds it
   (`kid.left`) is answered `ErrBusy`, never held: that process may never
   exit, and may be the caller (I08).
-- A worker's place is free before its answer (`answer` in `workers.go`),
-  which no test can check: see the map's open items.
+- A worker frees its place before its only reply (I19), as
+  `TestWorkerReleasesBeforeItsOnlyReply` checks before proc drops duplicates.
 
 ## Testing strategy
 
