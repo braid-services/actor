@@ -520,6 +520,19 @@ registry (proc's I34), and `Children` lists what replaced it.
   which lists the gone child's PID as running. `answerHeld` answering only
   the first held call: the same, whose second `Children` waits for good.
 
+## I26 A ChildInstance keeps its own state across restarts
+
+Each child built from the same spec gets its own function and options.
+A restart reuses them only after the previous process exits, even for
+an anonymous child past its `Shutdown`.
+
+- **Enforced by:** `start` builds `kid.spec.start` once; `stop` keeps a
+  `ChildInstance` in `kid.left` until its `Down`, which resumes the restart
+- **Guards:** TestChildInstanceKeepsItsOwnState,
+  TestAnonymousInstanceWaitsForItsPreviousProcess
+- **Broken on purpose:** Building on each start: TestChildInstanceKeepsItsOwnState.
+  Letting the anonymous process go: TestAnonymousInstanceWaitsForItsPreviousProcess.
+
 ## What this map leaves open
 
 - Timing: the suite runs in synctest bubbles, where time stands still while

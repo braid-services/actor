@@ -97,8 +97,10 @@ const ReasonMaxRestarts = "max restarts"
 
 type spawnFunc func(fn func(*proc.Process[proto.Message]) error, opts []proc.SpawnOption) (proc.PID, proc.Ref, error)
 
-// ChildSpec says how to start one child. Build it with Child, ChildFunc or
-// ChildSupervisor.
+type childStart func(sup *proc.Process[proto.Message], name string) (proc.PID, proc.Ref, error)
+
+// ChildSpec says how to start one child. Build it with Child, ChildFunc,
+// ChildInstance or ChildSupervisor.
 type ChildSpec struct {
 	// Name is the child's name in the supervisor, and the name it is
 	// registered under on the node, so it stays reachable across restarts
@@ -118,8 +120,9 @@ type ChildSpec struct {
 	// supervisor whose AutoShutdown is NoAutoShutdown.
 	Significant bool
 	// start spawns the child from sup, registered as name unless it is empty.
-	start   func(sup *proc.Process[proto.Message], name string) (proc.PID, proc.Ref, error)
-	subtree *Spec
+	start    childStart
+	newStart func() childStart // builds start once per child, not per restart
+	subtree  *Spec
 }
 
 // WithRestart returns a copy of c with restart policy r.
@@ -148,6 +151,21 @@ func ChildFunc[M proto.Message](name string, fn func(*proc.Process[M]) error, op
 	return ChildSpec{Name: name, start: func(sup *proc.Process[proto.Message], name string) (proc.PID, proc.Ref, error) {
 		a, ref, err := sup.SpawnMonitor[M](fn, childOpts(name, opts)...)
 		return a.PID(), ref, err
+	}}
+}
+
+// ChildInstance is like ChildFunc, but the supervisor calls build once per
+// child and reuses its function and options on restart. They can share state
+// private to that child, even when the spec is used more than once. A restart
+// waits for the previous process to exit even if the child is anonymous.
+// build runs on the supervisor's goroutine and must not block.
+func ChildInstance[M proto.Message](name string, build func() (func(*proc.Process[M]) error, []proc.SpawnOption)) ChildSpec {
+	if build == nil {
+		return ChildSpec{Name: name}
+	}
+	return ChildSpec{Name: name, newStart: func() childStart {
+		fn, opts := build()
+		return ChildFunc(name, fn, opts...).start
 	}}
 }
 
@@ -199,9 +217,9 @@ type Spec struct {
 	// its ChildSpec says otherwise: 5s if zero. A child supervisor has
 	// Infinity unless its ChildSpec says otherwise. proc cannot kill a
 	// goroutine, so a child that outlives its Shutdown is reported and left
-	// behind. One that is named, or a supervisor, is kept until it exits:
-	// nothing starts under its name meanwhile, and a restart that reaches
-	// it, or the supervisor's own end, waits for it.
+	// behind. A named child, a child supervisor or a ChildInstance is kept
+	// until it exits: a restart that reaches it, or the supervisor's own
+	// end, waits for it.
 	Shutdown time.Duration
 	// AutoShutdown says whether the supervisor ends itself when its
 	// significant children end.
@@ -284,8 +302,8 @@ func (s Spec) validate(seen map[string]bool) error {
 // validateChild checks c after its name has been reserved.
 func (s Spec) validateChild(c ChildSpec, seen map[string]bool) error {
 	switch {
-	case c.start == nil:
-		return errors.New("build it with Child, ChildFunc or ChildSupervisor")
+	case c.start == nil && c.newStart == nil:
+		return errors.New("build it with Child, ChildFunc, ChildInstance or ChildSupervisor")
 	case int(c.Restart) >= len(restarts):
 		return fmt.Errorf("%s: unknown %v", labelOf(c.Name), c.Restart)
 	case c.Shutdown < 0 && c.Shutdown != Infinity:
@@ -531,7 +549,7 @@ type kid struct {
 	dynamic  bool // forgotten once it will not run again
 	restarts int
 	// left is the child's previous process, if it outlived its Shutdown
-	// and still holds the child's name; leftRef monitors it. A restart
+	// and still holds its name or state; leftRef monitors it. A restart
 	// that reaches the child waits for its Down, as does the supervisor's
 	// own end.
 	left    proc.PID
@@ -662,6 +680,9 @@ const busyAfter = 100 * time.Millisecond
 var ErrBusy = errors.New("actor: the supervisor is waiting for a child to exit; try again")
 
 func (s *supervisor) start(k *kid) error {
+	if k.spec.start == nil {
+		k.spec.start = k.spec.newStart()
+	}
 	pid, ref, err := k.spec.start(s.p, k.spec.Name)
 	if err != nil {
 		return err
@@ -909,7 +930,7 @@ func (s *supervisor) restart(i int) error {
 
 // resume starts, in order, the children a restart owes a start. It stops at
 // a child whose previous process outlived its Shutdown and still holds its
-// name: that process's Down resumes it, and meanwhile the supervisor goes
+// name or state: its Down resumes it, and meanwhile the supervisor goes
 // on handling its mailbox.
 func (s *supervisor) resume() error {
 retry:
@@ -941,9 +962,7 @@ retry:
 	}
 }
 
-// stopAll stops the children in reverse order, then waits for any previous
-// process of theirs that still holds a name: a supervisor that replaces
-// this one starts its children under the same names.
+// stopAll stops the children in reverse order, then waits for those kept past Shutdown.
 func (s *supervisor) stopAll() {
 	for _, k := range slices.Backward(s.kids) {
 		s.stop(k)
@@ -956,8 +975,7 @@ func (s *supervisor) stopAll() {
 }
 
 // stop tells a running child to exit and waits for it to be gone, up to its
-// shutdown time. A named child that outlives it is left behind, monitored:
-// see kid.left.
+// shutdown time. A child still holding a name or state is monitored.
 func (s *supervisor) stop(k *kid) {
 	if k.state != running {
 		return
@@ -970,7 +988,7 @@ func (s *supervisor) stop(k *kid) {
 		return
 	}
 	s.p.Log().Warn("child did not exit in time", "child", k.name(), "pid", k.pid, "shutdown", shutdown)
-	if k.spec.Name != "" || k.spec.subtree != nil { // a subtree holds names, even under an anonymous supervisor
+	if k.spec.Name != "" || k.spec.subtree != nil || k.spec.newStart != nil {
 		k.left, k.leftRef = k.pid, s.p.Monitor(k.pid)
 	}
 }

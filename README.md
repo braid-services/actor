@@ -106,8 +106,9 @@ supervisor starts it again under its name from a fresh `Tally`, at 0.
 - `Supervise` starts a supervisor and its children, in order:
   one-for-one, one-for-all or rest-for-one; permanent, transient or
   temporary children; a bound on restarts, past which it fails and its own
-  supervisor takes over. A named child, or a child supervisor, that will
-  not exit is waited for, and no child starts under a name it still holds.
+  supervisor takes over. A restart waits for a named child, a child
+  supervisor or a `ChildInstance` to exit before starting it again.
+  `ChildInstance` keeps state private to one child across restarts.
 - `StartChild`, `StopChild` and `Children` change and read a running
   supervisor, `StartChild` from the supervisor's node, as a spec holds Go
   functions; `StartChildFrom` asks one on any node for a child its factory
