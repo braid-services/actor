@@ -171,9 +171,9 @@ often to give up, and when an old process is gone. A child supervisor is a
 child like any other (`ChildSupervisor`), so a tree is built by nesting
 `Spec`s.
 
-`Spec` is plain data and `ChildSpec` is built by `Child`, `ChildFunc` or
-`ChildSupervisor`, which hold what starts the child: Go functions, so a spec
-is checked whole before anything starts (I14). `ChildSupervisor` copies the
+`Spec` is plain data and `ChildSpec` is built by `Child`, `ChildFunc`,
+`ChildInstance` or `ChildSupervisor`. A spec is checked whole before
+anything starts (I14). `ChildSupervisor` copies the
 children and factories so a later start uses the same tree. `Child` builds
 a fresh handler for each start (I16): a restart begins from a clean
 state, which is the point of restarting, and
@@ -185,6 +185,10 @@ so a list of children is one literal. A child is registered under the `Name`
 its spec has when it starts (I21), so a copy renamed after it was built, a
 factory's of a template say, registers its new name, and a `proc.WithName`
 among its options does not replace it.
+
+`ChildInstance` builds a function and its spawn options once for each child
+(I26). A checkpoint the function saves and an inspect function reads then
+belongs to one child across restarts, not to every use of its spec.
 
 ### Strategies and restarts
 
@@ -232,8 +236,9 @@ proc cannot kill a goroutine: a child that ignores its `Exit` runs on past
 its `Shutdown`, and holds its name until it returns. OTP's supervisor kills
 such a child; here it is reported and left behind. One that holds a name,
 its own or, for a supervisor, its subtree's, is kept, monitored
-(`kid.left`), and nothing starts under that name (I08); an anonymous worker
-is let go. A restart that reaches a child kept so waits for its exit before
+(`kid.left`), and nothing starts under that name (I08). A `ChildInstance`
+holds its state in the same way (I26); other anonymous workers are let go.
+A restart that reaches a child kept so waits for its exit before
 starting it and the children after it, and the supervisor goes on with its
 mailbox meanwhile; the supervisor's own end waits for it, so a supervisor
 started in its place meets no old process under its names. A `StartChild` of

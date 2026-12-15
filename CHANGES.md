@@ -7,6 +7,8 @@ other's supervisors.
 
 ## Unreleased
 
+- `ChildInstance` builds a process function and spawn options once per
+  child, so copies of a spec can keep separate state across restarts.
 - A failed `Supervise` waits for rollback and release of its name. Specs
   are checked down the tree before startup. `ChildSupervisor` copies its
   children and factories. Use zero for the default restart window, not a

@@ -3,6 +3,7 @@ package actor_test
 import (
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -453,6 +454,7 @@ func TestSpecValidation(t *testing.T) {
 		})
 		for _, spec := range []actor.Spec{
 			{Children: []actor.ChildSpec{x, {Name: "raw"}}},
+			{Children: []actor.ChildSpec{x, actor.ChildInstance[*testpb.Ping]("nil", nil)}},
 			{Children: []actor.ChildSpec{x, x}},
 			{Children: []actor.ChildSpec{x, actor.ChildSupervisor("bad", actor.Spec{Strategy: 3})}},
 			{Children: []actor.ChildSpec{x, actor.ChildSupervisor("bad", actor.Spec{Children: []actor.ChildSpec{x}})}},
@@ -521,6 +523,68 @@ func TestARenamedSpecRegistersItsNewName(t *testing.T) {
 		}
 		send(t, n, "renamed", -1)
 		restarted(t, n, "renamed", kids[0].PID)
+	})
+}
+
+// Guards I26.
+func TestChildInstanceKeepsItsOwnState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := proctest.New(t, "a").Node("a")
+		spec := actor.ChildInstance("first", func() (func(*P) error, []proc.SpawnOption) {
+			starts := 0
+			run := func(p *P) error {
+				starts++
+				return worker(p)
+			}
+			inspect := func() map[string]string { return map[string]string{"starts": strconv.Itoa(starts)} }
+			return run, []proc.SpawnOption{proc.WithInspect(inspect)}
+		})
+		sup, err := actor.Supervise(n, actor.Spec{Children: []actor.ChildSpec{spec}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec.Name = "second"
+		second, err := actor.StartChild(t.Context(), n, sup, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(pid proc.PID, want string) {
+			t.Helper()
+			got, err := n.Inspect(t.Context(), pid)
+			if err != nil || got["starts"] != want {
+				t.Fatalf("inspect %v: %v, %v; want %s starts", pid, got, err, want)
+			}
+		}
+		first := pidOf(t, n, "first")
+		check(first, "1")
+		check(second, "1")
+		send(t, n, "second", -1)
+		check(restarted(t, n, "second", second), "2")
+		check(first, "1")
+	})
+}
+
+// Guards I26.
+func TestAnonymousInstanceWaitsForItsPreviousProcess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := proctest.New(t, "a").Node("a")
+		const delay = 200 * time.Millisecond
+		slow := actor.ChildInstance("", func() (func(*P) error, []proc.SpawnOption) {
+			return draining(delay), nil
+		})
+		_, err := actor.Supervise(n, actor.Spec{Strategy: actor.OneForAll, Children: []actor.ChildSpec{
+			slow.WithShutdown(20 * time.Millisecond), actor.ChildFunc("crasher", worker),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := pidOf(t, n, "crasher")
+		start := time.Now()
+		send(t, n, "crasher", -1)
+		restarted(t, n, "crasher", old)
+		if time.Since(start) < delay {
+			t.Fatal("restart passed an instance still using its state")
+		}
 	})
 }
 
