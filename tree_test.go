@@ -729,6 +729,12 @@ func TestAFinishedChildKeepsItsName(t *testing.T) {
 		if _, err := actor.StartChild(ctx, n, sup, actor.ChildFunc("done", worker)); err == nil || !strings.Contains(err.Error(), `two children named "done"`) {
 			t.Fatalf("StartChild of a finished child's name: %v", err)
 		}
+		for _, name := range []string{"done", "branch"} {
+			branch := actor.ChildSupervisor("branch", actor.Spec{Children: []actor.ChildSpec{actor.ChildFunc(name, worker)}})
+			if _, err := actor.StartChild(ctx, n, sup, branch); err == nil || !strings.Contains(err.Error(), "two children named") {
+				t.Fatalf("StartChild with duplicate %q in a subtree: %v", name, err)
+			}
+		}
 		if err := actor.StopChild(ctx, n, sup, done); err == nil || !strings.Contains(err.Error(), "not a running child") {
 			t.Fatalf("StopChild of a finished child: %v", err)
 		}

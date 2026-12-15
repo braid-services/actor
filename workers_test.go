@@ -228,6 +228,7 @@ func TestReplyLaterPanic(t *testing.T) {
 	})
 }
 
+// Guards I19.
 func TestReplyLaterGoexit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := proctest.New(t, "a").Node("a")

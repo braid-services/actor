@@ -110,7 +110,7 @@ that were running when it stopped them: a transient child that had ended
 normally stays ended, and a temporary one is stopped for good. What it owes
 stays owed when a start fails, so the retry brings back the whole group.
 
-- **Enforced by:** `restart` and `exited` (`pending`, the original monitor)
+- **Enforced by:** `restart`, `exited`, `resume` (`awaitingDown`, `pending`)
 - **Guards:** TestOneForAllKeepsFinishedChildrenFinished,
   TestGroupRestartForgetsTemporaryChildren,
   TestFailedRestartBringsBackTheWholeGroup, TestGroupRestartWaitsForExitReason
@@ -307,7 +307,7 @@ children of one name (a finished child of the `Spec` included), a
 significant child that is permanent or under a supervisor with no
 `AutoShutdown`, a child spec or a factory not built by this package.
 
-- **Enforced by:** `Spec.validate`, `validateChild`
+- **Enforced by:** `Spec.validate`, `validateChild`, `startChild`, `add`
 - **Guards:** TestSpecValidation, TestFactoryValidation,
   TestAFinishedChildKeepsItsName, TestChildSupervisorKeepsTheValidatedSpec
 - **Broken on purpose:** `Supervise` checked nothing: TestSpecValidation,
@@ -381,14 +381,16 @@ and goes on. `Run` panics for a `CallsOnly` handler without `HandleCall`.
 `ReplyLater` runs at most n workers at once, across every label of one
 `Workers`, and past that answers `ErrWorkersBusy` at once, never waiting:
 waiting would hold up the actor, and deadlock it when a worker calls it
-back. A worker is linked to its actor. A panic in fn answers the call
-"panic: …". If spawning fails or panics, the caller gives the place back
-once and fn never runs, even if proc starts the worker.
+back. A worker is linked to its actor. It frees its place before its one
+reply, including on panic ("panic: …") or `runtime.Goexit`. If spawning
+fails or panics, the caller gives the place back once and fn never runs,
+even if proc starts the worker.
 
 - **Enforced by:** `Workers.ReplyLater`
 - **Guards:** TestReplyLaterAnswersBesideTheActor, TestWorkersLabel,
   TestReplyLaterPanic, TestReplyLaterEndsWithTheActor,
-  TestReplyLaterSpawnFails, TestReplyLaterSpawnPanics
+  TestReplyLaterSpawnFails, TestReplyLaterSpawnPanics,
+  TestWorkerReleasesBeforeItsOnlyReply, TestReplyLaterGoexit
 - **Broken on purpose:** `ReplyLater` waited for a place:
   TestReplyLaterAnswersBesideTheActor, TestWorkersLabel hung. A panic
   answered nothing: TestReplyLaterPanic hung. Workers were not linked:
@@ -398,7 +400,10 @@ once and fn never runs, even if proc starts the worker.
   did not return, and so twice when a hook's panic left the worker running:
   nothing failed, and TestReplyLaterSpawnPanics, written for it, hangs. It
   was given back only on the spawn's error, and so never when the logger
-  panicked before the worker started: TestReplyLaterSpawnPanics.
+  panicked before the worker started: TestReplyLaterSpawnPanics. A worker
+  replied twice or freed its place after replying:
+  TestWorkerReleasesBeforeItsOnlyReply. A worker that called `runtime.Goexit`
+  tried to reply without an error: TestReplyLaterGoexit.
 
 ## I20 Only a child's current monitor reports its exit
 
@@ -486,10 +491,10 @@ the interface's: the loop finds them by type assertion, and would never
 call it. A method of such a name taking anything else is the handler's
 own, and is left alone. A nil handler is refused by name.
 
-- **Enforced by:** `mistyped` (`isProcess`), from `Run` and `loop`
+- **Enforced by:** `optional` (`isProcess`), from `Run` and `loop`
 - **Guards:** TestAMistypedMethodPanics, TestAHandlersOwnMethodIsLeftAlone
-- **Broken on purpose:** `mistyped` checking nothing:
-  TestAMistypedMethodPanics. `mistyped` refusing any method of the name:
+- **Broken on purpose:** accepting process-first methods:
+  TestAMistypedMethodPanics. Refusing any method of the name:
   TestAHandlersOwnMethodIsLeftAlone, on `list.List`'s `Init`; and
   `isProcess` not checking the package: the same, on the test's own
   `*Process[int]`.
@@ -517,10 +522,6 @@ registry (proc's I34), and `Children` lists what replaced it.
 
 ## What this map leaves open
 
-- A worker's place is free before its answer is sent (`answer` frees it,
-  then replies), so a caller that has the answer finds it free. No test can
-  hold a worker between the two, as no hook of proc runs there: swapping
-  them fails nothing. Read `answer` when changing it.
 - Timing: the suite runs in synctest bubbles, where time stands still while
   anything can run. A race the bubble hides is what the nightly stress run,
   25 times on 1, 2, 4 and 8 CPUs, is for.

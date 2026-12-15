@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 
 	"google.golang.org/protobuf/proto"
 
@@ -115,21 +114,22 @@ func (w *Workers) ReplyLater[R proto.Message](ctx context.Context, fn func(ctx c
 		if !<-ready {
 			return nil
 		}
-		free := sync.OnceFunc(func() { <-w.slots })
-		answer := func(resp proto.Message, err error) {
-			free()
-			_ = c.reply(resp, err) // a call is answered once: a later Reply is dropped
-		}
+		var resp proto.Message
+		err := errNoAnswer // runtime.Goexit leaves this in place
 		defer func() {
-			if r := recover(); r != nil {
-				answer(nil, fmt.Errorf("panic: %v", r))
+			r := recover()
+			<-w.slots
+			if r != nil {
+				err = fmt.Errorf("panic: %v", r)
+			}
+			_ = c.reply(resp, err)
+			if r != nil {
 				panic(r)
 			}
-			answer(nil, errNoAnswer) // after runtime.Goexit; nothing once fn has answered
 		}()
 		ctx, cancel := c.context(wp.Context())
 		defer cancel()
-		answer(fn(ctx))
+		resp, err = fn(ctx)
 		return nil
 	}, proc.WithLabel(w.label), proc.LinkParent())
 	if err != nil {
