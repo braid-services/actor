@@ -217,13 +217,13 @@ func TestReplyLaterPanic(t *testing.T) {
 		if _, err := addr.Call[*testpb.Pong](t.Context(), n, &testpb.Ping{N: 1}); err == nil || err.Error() != "panic: boom" {
 			t.Fatalf("call: %v", err)
 		}
-		// The actor carries on, and the worker's slot is free again.
-		if r, err := addr.Call[*testpb.Pong](t.Context(), n, &testpb.Ping{N: 2}); err != nil || r.GetN() != 2 {
-			t.Fatalf("after the panic: %v %v", r, err)
-		}
 		synctest.Wait()
 		if !strings.Contains(logs.String(), "process panicked") {
 			t.Fatalf("the panic was not reported:\n%s", logs)
+		}
+		// The actor carries on, and the worker's slot is free again.
+		if r, err := addr.Call[*testpb.Pong](t.Context(), n, &testpb.Ping{N: 2}); err != nil || r.GetN() != 2 {
+			t.Fatalf("after the panic: %v %v", r, err)
 		}
 	})
 }
