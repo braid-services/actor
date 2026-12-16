@@ -5,10 +5,26 @@ fixed. A change to `braid.actor.v1`, the messages supervisors are called
 with, says whether nodes of the last release and the new one can call each
 other's supervisors.
 
-## Unreleased
+## v0.6.0 (2026-12-16)
+
+The supervisor messages in `braid.actor.v1` are unchanged. Nodes on v0.5.0
+and v0.6.0 can call each other's supervisors.
+
+Requires [proc v0.6.0](https://github.com/braid-services/proc/releases/tag/v0.6.0).
+Its wire is compatible with v0.5.0, but `proc.Info` now contains a slice.
+Compare individual fields and use `proc.PID` rather than `proc.Info` as a map key.
+
+```sh
+go get braid.services/actor@v0.6.0
+```
+
+### Added
 
 - `ChildInstance` builds a process function and spawn options once per
   child, so copies of a spec can keep separate state across restarts.
+
+### Changed
+
 - A failed `Supervise` waits for rollback and release of its name. Specs
   are checked down the tree before startup. `ChildSupervisor` copies its
   children and factories. Use zero for the default restart window, not a
