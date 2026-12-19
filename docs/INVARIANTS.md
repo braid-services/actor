@@ -145,15 +145,21 @@ exit is its monitor's `Down`.
 Stopping a child tells it to exit with `shutdown` and waits until it is
 gone, up to its `Shutdown`: the `Spec`'s for a worker, 5s unless set, and
 `Infinity` for a child supervisor, whose subtree stops in order. A
-supervisor that ends, for any reason, stops all its children first.
+supervisor that ends, for any reason, stops all its children first. Told to
+exit while it waits for a child, it handles nothing more, what it took from
+its mailbox meanwhile included. No caller holds a stop up: a call it refuses
+while it waits is answered from a goroutine if from another node, which may
+take a dial.
 A failed start returns only after the supervisor has exited.
 
 - **Enforced by:** `stop`, `shutdownOf`, `await`, `run` (its deferred
-  `stopAll`), `startSupervisor` (`Node.Wait`)
+  `stopAll`), `next`, `refuse`, `startSupervisor` (`Node.Wait`)
 - **Guards:** TestChildShutdown, TestDefaultShutdown,
   TestSupervisorExitStopsChildren, TestSubtreeStopsBeforeItRestarts,
   TestStartAndStopAChildSupervisor, TestStartFailures,
-  TestBusyMailboxDoesNotExtendShutdown
+  TestBusyMailboxDoesNotExtendShutdown,
+  TestAnExitDuringAStopComesBeforeWhatIsQueued,
+  TestARefusalToAnUnreachableNodeHoldsUpNoStop
 - **Broken on purpose:** `stop` did not wait: TestChildShutdown,
   TestDefaultShutdown, TestSubtreeStopsBeforeItRestarts and 5 others, then
   the package hung. `await` did not return once the child was gone, only at
@@ -167,7 +173,9 @@ A failed start returns only after the supervisor has exited.
   TestSubtreeStopsBeforeItRestarts and 12 others, then the package hung. No
   `stopAll`: TestSupervisorExitStopsChildren,
   TestSubtreeStopsBeforeItRestarts, TestStartAndStopAChildSupervisor and 4
-  others.
+  others. `next` did not look at the supervisor's `Context`, or `await` kept
+  only an exit it polled: TestAnExitDuringAStopComesBeforeWhatIsQueued.
+  `refuse` waited for the dial: TestARefusalToAnUnreachableNodeHoldsUpNoStop.
 
 ## I08 Nothing starts under a name an old process holds
 
@@ -215,19 +223,23 @@ handle after the wait. Once the wait has lasted `busyAfter` (100ms), and
 not before, it answers calls, including any held for a `Down`, with
 `ErrBusy` and keeps the rest. A child calling its supervisor as it exits
 holds up no chain of supervisors, a quick stop answers every call, and
-a child's exit during a long wait is handled after it.
+a child's exit during a long wait is handled after it. A supervisor told to
+exit answers calls so within 100ms, two polls, as it stops its children,
+however quick each stop: none waits for the last.
 
-- **Enforced by:** `await`, `refuseCalls`
+- **Enforced by:** `await`, `refuseCalls`, `refuse`
 - **Guards:** TestChildCallingItsSupervisorWhileItExits,
   TestCallsDuringAQuickStop, TestADownDuringALongWaitIsHandledAfter,
-  TestHeldCallDuringStop
+  TestHeldCallDuringStop, TestAnExitDuringAStopComesBeforeWhatIsQueued
 - **Broken on purpose:** `drain` never answered `ErrBusy`:
   TestChildCallingItsSupervisorWhileItExits. It did at once:
   TestCallsDuringAQuickStop, TestChildCallingItsSupervisorWhileItExits.
   `await` did not drain:
   TestChildCallingItsSupervisorWhileItExits. `drain` dropped what was not
   a call once busy: nothing failed, and
-  TestADownDuringALongWaitIsHandledAfter, written for it, fails.
+  TestADownDuringALongWaitIsHandledAfter, written for it, fails. `await`
+  kept the calls of a supervisor told to exit, or refused only those that
+  came later: TestAnExitDuringAStopComesBeforeWhatIsQueued.
 
 ## I10 A start of a name whose child has gone waits for its Down
 

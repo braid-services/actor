@@ -5,6 +5,19 @@ fixed. A change to `braid.actor.v1`, the messages supervisors are called
 with, says whether nodes of the last release and the new one can call each
 other's supervisors.
 
+## Unreleased
+
+### Fixed
+
+- A supervisor told to exit while it waits for a child to stop handles
+  nothing that came meanwhile. It used to answer those calls first, and a
+  `StartChild` among them started a child only to stop it.
+- Calls to a supervisor that was told to exit are answered `ErrBusy` within
+  100ms while it stops its children, however many it has. They used to wait
+  until one child had taken 100ms to stop, or else for the supervisor's end.
+- A supervisor refusing a call from a node it has no link to no longer waits
+  for the dial before it goes on stopping its children.
+
 ## v0.6.0 (2026-12-16)
 
 The supervisor messages in `braid.actor.v1` are unchanged. Nodes on v0.5.0

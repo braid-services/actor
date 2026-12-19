@@ -230,6 +230,18 @@ children first: its `run` defers `stopAll`. `Node.Wait` rather than the
 mailbox, because the wait also runs after the supervisor itself was told to
 exit, when `Receive` no longer waits.
 
+A supervisor told to exit while it waits for one child stops the rest and
+ends once that wait is over, and starts nothing that was asked of it
+meanwhile. Its loop looks at its `Context` before each message (`next`):
+the wait polls the mailbox, and proc reports an exit ahead of mail only
+once, to that poll. It answers the calls with `ErrBusy` as it goes on to
+stop its children (`await`), not once the last has stopped: `busyAfter`
+counts for each child, so many quick stops would never reach it. Not with
+`proc.ErrNoProc`, which says that the supervisor is gone, its children
+stopped and its name free: a caller that tries again hears that once it is
+so. A refusal to another node goes from a goroutine, as it may wait for a
+dial.
+
 ### A goroutine cannot be killed, so names wait
 
 proc cannot kill a goroutine: a child that ignores its `Exit` runs on past

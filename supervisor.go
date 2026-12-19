@@ -642,8 +642,12 @@ func (s *supervisor) answerHeld() {
 }
 
 // next is what the supervisor handles next: what it saved while waiting,
-// then its mailbox.
+// then its mailbox. Told to exit, it handles nothing more: await passes over
+// the exit that ReceiveTimeout reports, and may have saved messages since.
 func (s *supervisor) next() (proc.Msg[proto.Message], error) {
+	if err := context.Cause(s.p.Context()); err != nil {
+		return proc.Msg[proto.Message]{}, err
+	}
 	if len(s.saved) > 0 {
 		m := s.saved[0]
 		s.saved = s.saved[1:]
@@ -652,17 +656,27 @@ func (s *supervisor) next() (proc.Msg[proto.Message], error) {
 	return s.p.Receive()
 }
 
+// refuse answers the call m with ErrBusy. An answer to another node may wait
+// for a dial to it, which must not hold up a stop: it goes from a goroutine.
+func (s *supervisor) refuse(m proc.Msg[proto.Message]) {
+	if m.From.Node == s.p.Node().ID().Name {
+		_ = m.Reply(nil, ErrBusy)
+		return
+	}
+	go func() { _ = m.Reply(nil, ErrBusy) }()
+}
+
 // refuseCalls frees callers a slow stop might itself be waiting for.
 func (s *supervisor) refuseCalls() {
 	for _, h := range s.held {
-		_ = h.m.Reply(nil, ErrBusy)
+		s.refuse(h.m)
 	}
 	s.held = nil
 	s.saved = slices.DeleteFunc(s.saved, func(m proc.Msg[proto.Message]) bool {
 		if !m.IsCall() {
 			return false
 		}
-		_ = m.Reply(nil, ErrBusy)
+		s.refuse(m)
 		return true
 	})
 }
@@ -676,7 +690,8 @@ const busyAfter = 100 * time.Millisecond
 // to exit: a StartChild while a restart waits for one, or of a name one
 // holds past its Shutdown, and any call, StartChild, StopChild and Children
 // included, once the supervisor has waited 100ms for a child to exit. Try
-// again.
+// again. A supervisor told to exit answers so within 100ms while it stops its
+// children, and a call made once it has exited fails with proc.ErrNoProc.
 var ErrBusy = errors.New("actor: the supervisor is waiting for a child to exit; try again")
 
 func (s *supervisor) start(k *kid) error {
@@ -1019,15 +1034,21 @@ func (s *supervisor) await(pid proc.PID, d time.Duration) bool {
 	defer tick.Stop()
 	busy := false
 	for {
-		select {
-		case <-threshold.C:
-			s.refuseCalls()
-			busy = true
-		default:
+		if !busy {
+			select {
+			case <-threshold.C:
+				busy = true
+			case <-s.p.Context().Done(): // no call will be handled after the wait
+				busy = true
+			default:
+			}
+			if busy {
+				s.refuseCalls()
+			}
 		}
 		if m, err := s.p.ReceiveTimeout(0); err == nil {
 			if busy && m.IsCall() {
-				_ = m.Reply(nil, ErrBusy)
+				s.refuse(m)
 			} else {
 				s.saved = append(s.saved, m)
 			}
