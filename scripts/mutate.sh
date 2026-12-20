@@ -187,7 +187,9 @@ repair() {
 			if (split($0, e, ":") < 4 || e[1] != f) next
 			why = substr($0, length(e[1] e[2] e[3]) + 5)
 			errs[e[2], e[3]] = why
-			if (sub(/^declared and not used: /, "", why)) uses = uses "_ = " why "; "
+			# Of a type switch, the variable comes first.
+			if (sub(/^declared and not used: /, "", why) || sub(/ declared and not used$/, "", why))
+				uses = uses "_ = " why "; "
 			next
 		}
 		file == 2 { a[++na] = $0 ""; next }
@@ -197,7 +199,7 @@ repair() {
 			s = 0; while (na - s >= p && nb - s >= p && a[na - s] == b[nb - s]) s++
 			for (i = 1; i <= nb; i++) {
 				l = b[i]
-				if (i >= p && i <= nb - s && l ~ /(^|[ \t])_(, _)* = /) noop = 1
+				if (i >= p && i <= nb - s && l ~ /(^|[ \t])_(, _)* =( |$)/) noop = 1
 				for (c = length(l); c > 0; c--) if ((i, c) in errs) l = mend(l, c, errs[i, c], noop)
 				if (i == p && uses != "") {
 					c = 1; while (c <= length(l) && substr(a[p], c, 1) == substr(l, c, 1)) c++
@@ -206,9 +208,9 @@ repair() {
 						l = substr(l, 1, c - 1) "func() bool { " uses "return " substr(l, c, RLENGTH) " }()" substr(l, c + RLENGTH)
 				}
 				print l
-				# The list goes on after a comma, whatever comment follows it.
+				# The list goes on after = or a comma, whatever comment follows.
 				sub(/[ \t]*\/\/.*/, "", b[i])
-				if (b[i] !~ /,$/ && b[i] != "") noop = 0
+				if (b[i] !~ /[=,]$/ && b[i] != "") noop = 0
 			}
 		}' "$3" "$snap/$1" "$2" >"$3.mended" || die "cannot repair $2"
 	! cmp -s "$2" "$3.mended" && mv "$3.mended" "$2"
