@@ -5,7 +5,30 @@ fixed. A change to `braid.actor.v1`, the messages supervisors are called
 with, says whether nodes of the last release and the new one can call each
 other's supervisors.
 
-## Unreleased
+## v0.7.0 (2026-12-20)
+
+The supervisor messages in `braid.actor.v1` are unchanged. Nodes on v0.6.0
+and v0.7.0 can call each other's supervisors.
+
+Requires [proc v0.7.0](https://github.com/braid-services/proc/releases/tag/v0.7.0),
+whose wire is v0.6.0's, and whose `Receive` reports an exit before queued
+mail. actor's API is v0.6.0's, and code builds as it did.
+
+```sh
+go get braid.services/actor@v0.7.0
+```
+
+### Breaking
+
+- An actor told to exit handles nothing more of what it has queued: once the
+  handler that is running returns, `Terminate` runs. Queued messages become
+  dead letters, and queued calls fail with `proc.ErrNoProc`. It used to handle
+  them first, with a `ctx` that had ended. This holds for an actor that
+  `StopChild`, a group restart or its supervisor's end stops, for `Exit`, for
+  the exit of a process it is linked to unless it traps exits, and for
+  `Node.Stop`. To have what is queued handled first, send the actor a message
+  its handler answers with `ErrStop`, which a supervisor takes as a normal
+  end: it restarts a permanent child, and no other.
 
 ### Fixed
 
