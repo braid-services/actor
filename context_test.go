@@ -232,6 +232,9 @@ type Process[T any] struct{}
 
 func (own) HandleDown(*Process[int]) {}
 
+// Another of proc's types is not the process.
+func (own) HandleExited(*proc.Node) {}
+
 // A method of a lifecycle's name not taking the process, proc's, is the
 // handler's own, and runs nothing; a nil handler is refused by name.
 // Guards I24.

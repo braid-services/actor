@@ -374,3 +374,88 @@ func TestALocalRefusalComesBeforeTheSupervisorsEnd(t *testing.T) {
 		}
 	})
 }
+
+func receiveOnce(p *proc.Process[proto.Message]) error {
+	_, err := p.Receive()
+	return err
+}
+
+// What a supervisor takes from its mailbox while it waits for a child is
+// handled after the wait, each once.
+// Guards I09.
+func TestWhatIsSavedIsHandledOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := proctest.New(t, "a").Node("a")
+		quick := ChildFunc("quick", func(p *proc.Process[proto.Message]) error {
+			<-p.Context().Done()
+			time.Sleep(60 * time.Millisecond)
+			return nil
+		})
+		sup, err := Supervise(n, Spec{Children: []ChildSpec{quick}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, _ := n.Whereis("quick")
+		done := make(chan error, 4)
+		go func() { done <- StopChild(t.Context(), n, sup, pid) }()
+		synctest.Wait()
+		for range 3 {
+			go func() {
+				_, err := StartChild(t.Context(), n, sup, ChildFunc("", receiveOnce))
+				done <- err
+			}()
+		}
+		for range 4 {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+		kids, err := Children(t.Context(), n, sup)
+		if err != nil || len(kids) != 3 {
+			t.Fatalf("3 starts left %d children, %v", len(kids), err)
+		}
+	})
+}
+
+// A StartChild held for a Down starts one child: the exit of that child does
+// not start it again.
+// Guards I10.
+func TestAHeldStartIsAnsweredOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := proctest.New(t, "a").Node("a")
+		sup, err := Supervise(n, Spec{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		room := ChildFunc("room", receiveOnce).WithRestart(Transient)
+		first, err := StartChild(t.Context(), n, sup, room)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gate := make(chan struct{})
+		slow := ChildSpec{start: func(sup *proc.Process[proto.Message], _ string) (proc.PID, proc.Ref, error) {
+			<-gate
+			a, ref, err := sup.SpawnMonitor[proto.Message](receiveOnce)
+			return a.PID(), ref, err
+		}}
+		go func() { _, _ = StartChild(t.Context(), n, sup, slow) }()
+		synctest.Wait()
+		second := make(chan proc.PID, 1)
+		go func() {
+			pid, err := StartChild(t.Context(), n, sup, room)
+			if err != nil {
+				t.Error(err)
+			}
+			second <- pid
+		}()
+		synctest.Wait()
+		_ = proc.AddrOf[proto.Message](first).Send(t.Context(), n, &emptypb.Empty{})
+		synctest.Wait()
+		close(gate)
+		_ = proc.AddrOf[proto.Message](<-second).Send(t.Context(), n, &emptypb.Empty{})
+		synctest.Wait()
+		if pid, ok := n.Whereis("room"); ok {
+			t.Fatalf("room ended for good, and runs again as %v", pid)
+		}
+	})
+}

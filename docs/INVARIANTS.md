@@ -233,7 +233,8 @@ supervisor then ends at once.
 - **Guards:** TestChildCallingItsSupervisorWhileItExits,
   TestCallsDuringAQuickStop, TestADownDuringALongWaitIsHandledAfter,
   TestHeldCallDuringStop, TestAnExitDuringAStopComesBeforeWhatIsQueued,
-  TestALocalRefusalComesBeforeTheSupervisorsEnd
+  TestALocalRefusalComesBeforeTheSupervisorsEnd,
+  TestWhatIsSavedIsHandledOnce
 - **Broken on purpose:** `drain` never answered `ErrBusy`:
   TestChildCallingItsSupervisorWhileItExits. It did at once:
   TestCallsDuringAQuickStop, TestChildCallingItsSupervisorWhileItExits.
@@ -244,7 +245,9 @@ supervisor then ends at once.
   kept the calls of a supervisor told to exit, or refused only those that
   came later: TestAnExitDuringAStopComesBeforeWhatIsQueued. `refuse`
   answered every caller from a goroutine: nothing failed;
-  TestALocalRefusalComesBeforeTheSupervisorsEnd was written.
+  TestALocalRefusalComesBeforeTheSupervisorsEnd was written. `next` kept in
+  `saved` what it returned: nothing failed; TestWhatIsSavedIsHandledOnce,
+  written for it, hangs.
 
 ## I10 A start of a name whose child has gone waits for its Down
 
@@ -258,14 +261,15 @@ forgotten, by its `Down` or by `StopChild`.
   and in `stopChild`)
 - **Guards:** TestStartChildWaitsForTheDownOfItsName,
   TestStartChildHeldThenStopChild, TestStartChildOfARunningName,
-  TestStartChildFromOfARunningName
+  TestStartChildFromOfARunningName, TestAHeldStartIsAnsweredOnce
 - **Broken on purpose:** a start of a gone child was answered at once:
   TestStartChildWaitsForTheDownOfItsName, TestStartChildHeldThenStopChild.
   Held starts were not answered after a `Down`:
   TestStartChildWaitsForTheDownOfItsName hung. Nor after `StopChild`:
   TestStartChildHeldThenStopChild. A running child's PID came back without
   `ErrAlreadyStarted`: TestStartChildOfARunningName,
-  TestStartChildFromOfARunningName and 2 others.
+  TestStartChildFromOfARunningName and 2 others. `answerHeld` kept what it
+  answered: nothing failed; TestAHeldStartIsAnsweredOnce was written.
 
 ## I11 An added child is forgotten once it ends for good
 
@@ -514,7 +518,8 @@ own, and is left alone. A nil handler is refused by name.
   TestAMistypedMethodPanics. Refusing any method of the name:
   TestAHandlersOwnMethodIsLeftAlone, on `list.List`'s `Init`; and
   `isProcess` not checking the package: the same, on the test's own
-  `*Process[int]`.
+  `*Process[int]`. Nor the name: nothing failed, and the same, given a
+  method that takes a `*proc.Node`, fails.
 
 
 ## I25 Children waits for the exit of a gone child
