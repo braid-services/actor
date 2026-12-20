@@ -349,3 +349,28 @@ func TestWorkerReleasesBeforeItsOnlyReply(t *testing.T) {
 		}
 	})
 }
+
+// A caller on the supervisor's node hears ErrBusy for a call refused, not
+// ErrNoProc, though the supervisor ends right after.
+// Guards I09.
+func TestALocalRefusalComesBeforeTheSupervisorsEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := proctest.New(t, "a").Node("a")
+		for range 100 {
+			sup, err := n.Spawn(func(p *proc.Process[proto.Message]) error {
+				m, err := p.Receive()
+				if err != nil {
+					return err
+				}
+				(&supervisor{p: p}).refuse(m)
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sup.Call[proto.Message](t.Context(), n, &emptypb.Empty{}); !errors.Is(err, ErrBusy) {
+				t.Fatalf("a refused call got %v, want ErrBusy", err)
+			}
+		}
+	})
+}

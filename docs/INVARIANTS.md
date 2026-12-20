@@ -225,12 +225,15 @@ not before, it answers calls, including any held for a `Down`, with
 holds up no chain of supervisors, a quick stop answers every call, and
 a child's exit during a long wait is handled after it. A supervisor told to
 exit answers calls so within 100ms, two polls, as it stops its children,
-however quick each stop: none waits for the last.
+however quick each stop: none waits for the last. A caller on its node is
+answered before the supervisor goes on, so it hears `ErrBusy` even if the
+supervisor then ends at once.
 
 - **Enforced by:** `await`, `refuseCalls`, `refuse`
 - **Guards:** TestChildCallingItsSupervisorWhileItExits,
   TestCallsDuringAQuickStop, TestADownDuringALongWaitIsHandledAfter,
-  TestHeldCallDuringStop, TestAnExitDuringAStopComesBeforeWhatIsQueued
+  TestHeldCallDuringStop, TestAnExitDuringAStopComesBeforeWhatIsQueued,
+  TestALocalRefusalComesBeforeTheSupervisorsEnd
 - **Broken on purpose:** `drain` never answered `ErrBusy`:
   TestChildCallingItsSupervisorWhileItExits. It did at once:
   TestCallsDuringAQuickStop, TestChildCallingItsSupervisorWhileItExits.
@@ -239,7 +242,9 @@ however quick each stop: none waits for the last.
   a call once busy: nothing failed, and
   TestADownDuringALongWaitIsHandledAfter, written for it, fails. `await`
   kept the calls of a supervisor told to exit, or refused only those that
-  came later: TestAnExitDuringAStopComesBeforeWhatIsQueued.
+  came later: TestAnExitDuringAStopComesBeforeWhatIsQueued. `refuse`
+  answered every caller from a goroutine: nothing failed;
+  TestALocalRefusalComesBeforeTheSupervisorsEnd was written.
 
 ## I10 A start of a name whose child has gone waits for its Down
 
