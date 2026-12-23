@@ -149,7 +149,7 @@ func (c ChildSpec) WithSignificant(significant bool) ChildSpec {
 // among them is overridden, and proc.LinkChild is not one of them.
 func ChildFunc[M proto.Message](name string, fn func(*proc.Process[M]) error, opts ...proc.SpawnOption) ChildSpec {
 	return ChildSpec{Name: name, start: func(sup *proc.Process[proto.Message], name string) (proc.PID, proc.Ref, error) {
-		a, ref, err := sup.SpawnMonitor[M](fn, childOpts(name, opts)...)
+		a, ref, err := sup.SpawnMonitor(fn, childOpts(name, opts)...)
 		return a.PID(), ref, err
 	}}
 }
@@ -176,7 +176,7 @@ func ChildInstance[M proto.Message](name string, build func() (func(*proc.Proces
 //
 // name and opts are as for ChildFunc.
 func Child[M proto.Message, H Handler[M]](name string, newHandler func() H, opts ...proc.SpawnOption) ChildSpec {
-	return ChildFunc(name, func(p *proc.Process[M]) error { return Run[M](newHandler())(p) }, opts...)
+	return ChildFunc(name, func(p *proc.Process[M]) error { return Run(newHandler())(p) }, opts...)
 }
 
 // ChildSupervisor is a child that is itself a supervisor. Its Shutdown is
@@ -189,7 +189,7 @@ func ChildSupervisor(name string, spec Spec, opts ...proc.SpawnOption) ChildSpec
 	spec.Factories = maps.Clone(spec.Factories)
 	return ChildSpec{Name: name, subtree: &spec, start: func(sup *proc.Process[proto.Message], name string) (proc.PID, proc.Ref, error) {
 		return startSupervisor(sup.Node(), spec, childOpts(name, opts), func(fn func(*proc.Process[proto.Message]) error, o []proc.SpawnOption) (proc.PID, proc.Ref, error) {
-			a, ref, err := sup.SpawnMonitor[proto.Message](fn, o...)
+			a, ref, err := sup.SpawnMonitor(fn, o...)
 			return a.PID(), ref, err
 		})
 	}}

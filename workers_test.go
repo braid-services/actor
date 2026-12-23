@@ -53,7 +53,7 @@ func (r *reports) HandleMessage(ctx context.Context, _ *testpb.Ping) error {
 
 func spawnReports(t *testing.T, n *proc.Node, r *reports) proc.Addr[*testpb.Ping] {
 	t.Helper()
-	addr, err := n.Spawn(actor.Run[*testpb.Ping](r))
+	addr, err := n.Spawn(actor.Run(r))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestWorkersLabel(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := proctest.New(t, "a").Node("a")
 		l := &labelled{w: actor.NewWorkers(1), label: "report", labels: make(chan string, 1), release: make(chan struct{})}
-		addr, err := n.Spawn(actor.Run[*testpb.Ping](l))
+		addr, err := n.Spawn(actor.Run(l))
 		if err != nil {
 			t.Fatal(err)
 		}

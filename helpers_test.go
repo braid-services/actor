@@ -122,7 +122,7 @@ func watch(t *testing.T, n *proc.Node, target proc.Target) <-chan proc.Down {
 	t.Helper()
 	ch := make(chan proc.Down, 16)
 	ready := make(chan struct{})
-	_, err := n.Spawn[proto.Message](func(p *proc.Process[proto.Message]) error {
+	_, err := n.Spawn(func(p *proc.Process[proto.Message]) error {
 		p.Monitor(target)
 		close(ready)
 		for {

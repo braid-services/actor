@@ -48,7 +48,7 @@ func TestFailedRestartEndsSupervisor(t *testing.T) {
 			if starts > 1 {
 				return proc.PID{}, proc.Ref{}, errors.New("cannot start")
 			}
-			a, ref, err := sup.SpawnMonitor[proto.Message](func(p *proc.Process[proto.Message]) error {
+			a, ref, err := sup.SpawnMonitor(func(p *proc.Process[proto.Message]) error {
 				_, err := p.Receive()
 				if err != nil {
 					return err
@@ -62,7 +62,7 @@ func TestFailedRestartEndsSupervisor(t *testing.T) {
 			t.Fatal(err)
 		}
 		done := make(chan proc.Down, 1)
-		_, _ = n.Spawn[proto.Message](func(p *proc.Process[proto.Message]) error {
+		_, _ = n.Spawn(func(p *proc.Process[proto.Message]) error {
 			p.Monitor(sup)
 			for {
 				m, err := p.Receive()
@@ -215,7 +215,7 @@ func TestStartChildWaitsForTheDownOfItsName(t *testing.T) {
 			gate := make(chan struct{})
 			slow := ChildSpec{start: func(sup *proc.Process[proto.Message], _ string) (proc.PID, proc.Ref, error) {
 				<-gate
-				a, ref, err := sup.SpawnMonitor[proto.Message](func(p *proc.Process[proto.Message]) error {
+				a, ref, err := sup.SpawnMonitor(func(p *proc.Process[proto.Message]) error {
 					_, err := p.Receive()
 					return err
 				})
@@ -278,7 +278,7 @@ func TestChildrenWaitsForTheDownOfAGoneChild(t *testing.T) {
 		gate := make(chan struct{})
 		slow := ChildSpec{start: func(sup *proc.Process[proto.Message], _ string) (proc.PID, proc.Ref, error) {
 			<-gate
-			a, ref, err := sup.SpawnMonitor[proto.Message](func(p *proc.Process[proto.Message]) error {
+			a, ref, err := sup.SpawnMonitor(func(p *proc.Process[proto.Message]) error {
 				_, err := p.Receive()
 				return err
 			})
@@ -435,7 +435,7 @@ func TestAHeldStartIsAnsweredOnce(t *testing.T) {
 		gate := make(chan struct{})
 		slow := ChildSpec{start: func(sup *proc.Process[proto.Message], _ string) (proc.PID, proc.Ref, error) {
 			<-gate
-			a, ref, err := sup.SpawnMonitor[proto.Message](receiveOnce)
+			a, ref, err := sup.SpawnMonitor(receiveOnce)
 			return a.PID(), ref, err
 		}}
 		go func() { _, _ = StartChild(t.Context(), n, sup, slow) }()

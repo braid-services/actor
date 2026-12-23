@@ -61,13 +61,13 @@ func TestHandleExited(t *testing.T) {
 		want string
 		run  func(*trapping) func(*P) error
 	}{
-		{"handled", "exit gone", func(h *trapping) func(*P) error { return actor.Run[*testpb.Ping](exits{h}) }},
-		{"ignored", "", func(h *trapping) func(*P) error { return actor.Run[*testpb.Ping](h) }},
+		{"handled", "exit gone", func(h *trapping) func(*P) error { return actor.Run(exits{h}) }},
+		{"ignored", "", func(h *trapping) func(*P) error { return actor.Run(h) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				n := proctest.New(t, "a").Node("a")
-				target, _ := n.Spawn[*testpb.Ping](func(p *P) error { _, err := p.Receive(); return err })
+				target, _ := n.Spawn(func(p *P) error { _, err := p.Receive(); return err })
 				h := newTrapping(target)
 				a, err := n.Spawn(tc.run(h))
 				if err != nil {
@@ -100,11 +100,11 @@ func TestExitFromParentEndsTheActor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
 		n := c.Node("a")
-		other, _ := n.Spawn[*testpb.Ping](func(p *P) error { _, err := p.Receive(); return err })
+		other, _ := n.Spawn(func(p *P) error { _, err := p.Receive(); return err })
 		h := newTrapping(other)
 		release := make(chan struct{})
-		if _, err := n.Spawn[proto.Message](func(p *proc.Process[proto.Message]) error {
-			if _, err := p.Spawn(actor.Run[*testpb.Ping](exits{h}), proc.LinkParent()); err != nil {
+		if _, err := n.Spawn(func(p *proc.Process[proto.Message]) error {
+			if _, err := p.Spawn(actor.Run(exits{h}), proc.LinkParent()); err != nil {
 				return err
 			}
 			<-release
@@ -192,7 +192,7 @@ func TestNoParentNoParentRule(t *testing.T) {
 		c := proctest.New(t, "a")
 		n := c.Node("a")
 		h := newTrapping(proc.PID{})
-		if _, err := n.Spawn(actor.Run[*testpb.Ping](exits{h})); err != nil {
+		if _, err := n.Spawn(actor.Run(exits{h})); err != nil {
 			t.Fatal(err)
 		}
 		within(t, h.ready)

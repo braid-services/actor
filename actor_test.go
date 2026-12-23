@@ -30,7 +30,7 @@ func TestRunLifecycle(t *testing.T) {
 		c := proctest.New(t, "a")
 		n := c.Node("a")
 		h := &counter{}
-		addr, err := n.Spawn(actor.Run[*testpb.Ping](h))
+		addr, err := n.Spawn(actor.Run(h))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -105,7 +105,7 @@ func TestRunExits(t *testing.T) {
 				c := proctest.New(t, "a")
 				n := c.Node("a")
 				h := &counter{}
-				addr, _ := n.Spawn(actor.Run[*testpb.Ping](h))
+				addr, _ := n.Spawn(actor.Run(h))
 				downs := watch(t, n, addr)
 				tc.act(n, addr)
 				if d := within(t, downs); d.Reason != tc.reason {
@@ -125,7 +125,7 @@ func TestInitFailureSkipsTerminate(t *testing.T) {
 		c := proctest.New(t, "a")
 		n := c.Node("a")
 		h := &counter{failInit: true}
-		addr, _ := n.Spawn(actor.Run[*testpb.Ping](h))
+		addr, _ := n.Spawn(actor.Run(h))
 		downs := watch(t, n, addr)
 		if d := within(t, downs); d.Reason != "init failed" && d.Reason != proc.ReasonNoProc {
 			t.Fatalf("%+v", d)
@@ -143,14 +143,14 @@ func TestDownsAndOptionalInterfaces(t *testing.T) {
 		n := c.Node("a")
 		// With a DownHandler, Downs reach it.
 		h := &counter{}
-		target, _ := n.Spawn[*testpb.Ping](func(p *P) error { _, err := p.Receive(); return err })
-		_, _ = n.Spawn(actor.Run[*testpb.Ping](&monitoring{target: target, counter: h}))
+		target, _ := n.Spawn(func(p *P) error { _, err := p.Receive(); return err })
+		_, _ = n.Spawn(actor.Run(&monitoring{target: target, counter: h}))
 		time.Sleep(10 * time.Millisecond)
 		_ = n.Exit(t.Context(), target, "gone")
 		until(t, "HandleDown gets the Down", func() bool { return strings.Contains(h.Log(), "down gone") })
 		// Without a CallHandler, calls are answered with an error.
 		seen := make(chan int64, 4)
-		pa, _ := n.Spawn(actor.Run[*testpb.Ping](plain{seen: seen}))
+		pa, _ := n.Spawn(actor.Run(plain{seen: seen}))
 		if _, err := pa.Call[*testpb.Pong](t.Context(), n, &testpb.Ping{}); err == nil || !strings.Contains(err.Error(), "does not handle calls") {
 			t.Fatalf("got %v", err)
 		}
@@ -173,8 +173,8 @@ func TestPlainIgnoresDowns(t *testing.T) {
 		c := proctest.New(t, "a")
 		n := c.Node("a")
 		seen := make(chan int64, 4)
-		target, _ := n.Spawn[*testpb.Ping](func(p *P) error { _, err := p.Receive(); return err })
-		pa, _ := n.Spawn(actor.Run[*testpb.Ping](&monitoringPlain{plain: plain{seen: seen}, target: target}))
+		target, _ := n.Spawn(func(p *P) error { _, err := p.Receive(); return err })
+		pa, _ := n.Spawn(actor.Run(&monitoringPlain{plain: plain{seen: seen}, target: target}))
 		_ = n.Exit(t.Context(), target, "gone")
 		time.Sleep(20 * time.Millisecond)
 		_ = pa.Send(t.Context(), n, &testpb.Ping{N: 9})
@@ -313,8 +313,8 @@ func TestServe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a")
 		n := c.Node("a")
-		target, _ := n.Spawn[*testpb.Ping](func(p *P) error { _, err := p.Receive(); return err })
-		linked, _ := n.Spawn[*testpb.Ping](func(p *P) error { _, err := p.Receive(); return err })
+		target, _ := n.Spawn(func(p *P) error { _, err := p.Receive(); return err })
+		linked, _ := n.Spawn(func(p *P) error { _, err := p.Receive(); return err })
 		h := &counter{}
 		var a adder = &summer{monitoring: monitoring{target: target, counter: h}, linked: linked}
 		addr, err := n.Spawn(actor.Serve(a, sumCall, sumMessage))

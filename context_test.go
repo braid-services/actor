@@ -95,7 +95,7 @@ func TestAHandlersContextIsItsMessages(t *testing.T) {
 		c := proctest.New(t, "a", "b")
 		a, b := c.Node("a"), c.Node("b")
 		pr := &probe{seen: make(chan handled, 8), kept: make(chan context.Context, 1), w: actor.NewWorkers(1)}
-		addr, err := a.Spawn(actor.Run[*testpb.Ping](pr))
+		addr, err := a.Spawn(actor.Run(pr))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -200,11 +200,11 @@ func TestAMistypedMethodPanics(t *testing.T) {
 		name string
 		run  func()
 	}{
-		{"Init", func() { actor.Run[*testpb.Ping](oldInit{}) }},
-		{"Terminate", func() { actor.Run[*testpb.Ping](oldTerminate{}) }},
-		{"HandleDown", func() { actor.Run[*testpb.Ping](oldDown{}) }},
-		{"HandleExited", func() { actor.Run[*testpb.Ping](oldExited{}) }},
-		{"HandleCall", func() { actor.Run[*testpb.Ping](oldCall{}) }},
+		{"Init", func() { actor.Run(oldInit{}) }},
+		{"Terminate", func() { actor.Run(oldTerminate{}) }},
+		{"HandleDown", func() { actor.Run(oldDown{}) }},
+		{"HandleExited", func() { actor.Run(oldExited{}) }},
+		{"HandleCall", func() { actor.Run(oldCall{}) }},
 		{"Init", func() { actor.Serve(oldInit{}, sumCallOf, sumMessageOf) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -239,7 +239,7 @@ func (own) HandleExited(*proc.Node) {}
 // handler's own, and runs nothing; a nil handler is refused by name.
 // Guards I24.
 func TestAHandlersOwnMethodIsLeftAlone(t *testing.T) {
-	actor.Run[*testpb.Ping](&own{})
+	actor.Run(&own{})
 	defer func() {
 		if r := fmt.Sprint(recover()); r != "actor: the handler is nil" {
 			t.Fatalf("recovered %q", r)

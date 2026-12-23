@@ -50,7 +50,7 @@ func placing(t *testing.T) (*proctest.Cluster, proc.PID, *proc.Process[proto.Mes
 	}
 	ch := make(chan proc.Msg[proto.Message], 16)
 	ready := make(chan *proc.Process[proto.Message], 1)
-	_, err = c.Node("a").Spawn[proto.Message](func(p *proc.Process[proto.Message]) error {
+	_, err = c.Node("a").Spawn(func(p *proc.Process[proto.Message]) error {
 		ready <- p
 		for {
 			m, err := p.Receive()

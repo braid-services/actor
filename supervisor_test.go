@@ -595,7 +595,7 @@ func TestChildHandlerIsFreshOnRestart(t *testing.T) {
 		n := c.Node("a")
 		built := 0
 		_, err := actor.Supervise(n, actor.Spec{Children: []actor.ChildSpec{
-			actor.Child[*testpb.Ping]("counter", func() *counter { built++; return &counter{} }),
+			actor.Child("counter", func() *counter { built++; return &counter{} }),
 		}})
 		if err != nil {
 			t.Fatal(err)
